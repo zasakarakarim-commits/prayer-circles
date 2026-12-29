@@ -1,0 +1,843 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Coordinates,
+  CalculationMethod,
+  PrayerTimes,
+  type CalculationParameters,
+} from 'adhan';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from './supabase';
+
+type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
+type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
+type TabKey = 'today' | 'circles';
+
+type CircleInfo = {
+  id: string;
+  name: string;
+  invite_code: string;
+};
+
+type MemberProgress = {
+  user_id: string;
+  display_name: string;
+  completed: Record<PrayerKey, boolean>;
+};
+
+const PRAYERS: { key: PrayerKey; label: string; arabic: string }[] = [
+  { key: 'fajr', label: 'Fajr', arabic: 'الفجر' },
+  { key: 'dhuhr', label: 'Dhuhr', arabic: 'الظهر' },
+  { key: 'asr', label: 'Asr', arabic: 'العصر' },
+  { key: 'maghrib', label: 'Maghrib', arabic: 'المغرب' },
+  { key: 'isha', label: 'Isha', arabic: 'العشاء' },
+];
+
+const METHODS: Record<MethodKey, { label: string; create: () => CalculationParameters }> = {
+  Turkey: {
+    label: 'Diyanet (Turkey)',
+    create: () => {
+      const params = CalculationMethod.Turkey();
+      params.adjustments.fajr = 0;
+      params.adjustments.sunrise = -7;
+      params.adjustments.dhuhr = 5;
+      params.adjustments.asr = 4;
+      params.adjustments.maghrib = 7;
+      params.adjustments.isha = 0;
+      return params;
+    },
+  },
+  MWL: { label: 'Muslim World League', create: () => CalculationMethod.MuslimWorldLeague() },
+  ISNA: { label: 'ISNA', create: () => CalculationMethod.NorthAmerica() },
+  UmmAlQura: { label: 'Umm al-Qura', create: () => CalculationMethod.UmmAlQura() },
+};
+
+const emptyChecks = (): Record<PrayerKey, boolean> => ({
+  fajr: false,
+  dhuhr: false,
+  asr: false,
+  maghrib: false,
+  isha: false,
+});
+
+function makeInviteCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+export default function App() {
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const storageKey = `prayer-log-${todayKey}`;
+
+  const [tab, setTab] = useState<TabKey>('today');
+  const [now, setNow] = useState(() => new Date());
+  const [coords, setCoords] = useState({ lat: 52.0705, lng: 4.3007 });
+  const [locationLabel, setLocationLabel] = useState('The Hague (default)');
+  const [method, setMethod] = useState<MethodKey>(() => {
+    const saved = localStorage.getItem('prayer-method') as MethodKey | null;
+    return saved && METHODS[saved] ? saved : 'Turkey';
+  });
+
+  const [checked, setChecked] = useState<Record<PrayerKey, boolean>>(() => {
+    const saved = localStorage.getItem(storageKey);
+    return saved ? JSON.parse(saved) : emptyChecks();
+  });
+
+  // Auth & Circles state
+  const [session, setSession] = useState<Session | null>(null);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
+
+  const [circles, setCircles] = useState<CircleInfo[]>([]);
+  const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
+  const [members, setMembers] = useState<MemberProgress[]>([]);
+  const [newCircleName, setNewCircleName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [circleMessage, setCircleMessage] = useState('');
+
+  useEffect(() => {
+    localStorage.setItem(storageKey, JSON.stringify(checked));
+  }, [checked, storageKey]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-method', method);
+  }, [method]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  // Sync today's logs from Supabase when signed in
+  useEffect(() => {
+    if (!session?.user) return;
+    const userId = session.user.id;
+
+    (async () => {
+      const { data } = await supabase
+        .from('prayer_logs')
+        .select('prayer_name, status')
+        .eq('user_id', userId)
+        .eq('prayer_date', todayKey);
+
+      if (data && data.length > 0) {
+        const next = emptyChecks();
+        for (const row of data) {
+          if (row.status === 'prayed' && row.prayer_name in next) {
+            next[row.prayer_name as PrayerKey] = true;
+          }
+        }
+        setChecked(next);
+      }
+    })();
+
+    loadCircles(userId);
+  }, [session, todayKey]);
+
+  useEffect(() => {
+    if (!selectedCircleId) {
+      setMembers([]);
+      return;
+    }
+    loadCircleMembers(selectedCircleId);
+  }, [selectedCircleId, todayKey, checked]);
+
+  const times = useMemo(() => {
+    const coordinates = new Coordinates(coords.lat, coords.lng);
+    const params = METHODS[method].create();
+    return new PrayerTimes(coordinates, now, params);
+  }, [coords, method, todayKey]);
+
+  const nextPrayerInfo = useMemo(() => {
+    for (const p of PRAYERS) {
+      const t = times[p.key];
+      if (t.getTime() > now.getTime()) {
+        const diffSec = Math.floor((t.getTime() - now.getTime()) / 1000);
+        const h = Math.floor(diffSec / 3600);
+        const m = Math.floor((diffSec % 3600) / 60);
+        const s = diffSec % 60;
+        return {
+          key: p.key,
+          label: p.label,
+          time: t,
+          countdown: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`,
+        };
+      }
+    }
+    return null;
+  }, [times, now]);
+
+  const formatTime = (date: Date) =>
+    date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const useMyLocation = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocationLabel('GPS location');
+      },
+      () => setLocationLabel('Location denied')
+    );
+  };
+
+  const togglePrayer = async (key: PrayerKey) => {
+    const nextVal = !checked[key];
+    setChecked((prev) => ({ ...prev, [key]: nextVal }));
+
+    if (!session?.user) return;
+    if (nextVal) {
+      await supabase.from('prayer_logs').upsert(
+        {
+          user_id: session.user.id,
+          prayer_date: todayKey,
+          prayer_name: key,
+          status: 'prayed',
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,prayer_date,prayer_name' }
+      );
+    } else {
+      await supabase
+        .from('prayer_logs')
+        .delete()
+        .eq('user_id', session.user.id)
+        .eq('prayer_date', todayKey)
+        .eq('prayer_name', key);
+    }
+  };
+
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthMessage('');
+    if (authMode === 'signup') {
+      const chosenName = displayName.trim() || email.split('@')[0];
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { display_name: chosenName },
+        },
+      });
+      if (error) {
+        setAuthMessage(error.message);
+        return;
+      }
+      if (data.user) {
+        await supabase.from('profiles').upsert({
+          id: data.user.id,
+          display_name: chosenName,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      setAuthMessage(
+        data.session
+          ? 'Account created!'
+          : 'Check your email to confirm your account, then sign in.'
+      );
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) setAuthMessage(error.message);
+    }
+  };
+
+  const loadCircles = async (userId: string) => {
+    const { data: memberships } = await supabase
+      .from('circle_members')
+      .select('circle_id')
+      .eq('user_id', userId);
+
+    const ids = (memberships ?? []).map((m) => m.circle_id);
+    if (ids.length === 0) {
+      setCircles([]);
+      setSelectedCircleId(null);
+      return;
+    }
+
+    const { data: circleRows } = await supabase
+      .from('circles')
+      .select('id, name, invite_code')
+      .in('id', ids);
+
+    const list = (circleRows ?? []) as CircleInfo[];
+    setCircles(list);
+    if (list.length > 0 && !selectedCircleId) {
+      setSelectedCircleId(list[0].id);
+    }
+  };
+
+  const loadCircleMembers = async (circleId: string) => {
+    const { data: memberRows } = await supabase
+      .from('circle_members')
+      .select('user_id')
+      .eq('circle_id', circleId);
+
+    const userIds = (memberRows ?? []).map((m) => m.user_id);
+    if (userIds.length === 0) {
+      setMembers([]);
+      return;
+    }
+
+    const [{ data: profiles }, { data: logs }] = await Promise.all([
+      supabase.from('profiles').select('id, display_name').in('id', userIds),
+      supabase
+        .from('prayer_logs')
+        .select('user_id, prayer_name, status')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
+    ]);
+
+    const nameMap = new Map<string, string>();
+    for (const p of profiles ?? []) nameMap.set(p.id, p.display_name);
+
+    const progressMap = new Map<string, Record<PrayerKey, boolean>>();
+    for (const uid of userIds) progressMap.set(uid, emptyChecks());
+
+    for (const log of logs ?? []) {
+      const entry = progressMap.get(log.user_id);
+      if (entry && log.status === 'prayed' && log.prayer_name in entry) {
+        entry[log.prayer_name as PrayerKey] = true;
+      }
+    }
+
+    setMembers(
+      userIds.map((uid) => ({
+        user_id: uid,
+        display_name: nameMap.get(uid) || 'Member',
+        completed: progressMap.get(uid) ?? emptyChecks(),
+      }))
+    );
+  };
+
+  const createCircle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session?.user || !newCircleName.trim()) return;
+    setCircleMessage('');
+
+    const code = makeInviteCode();
+    const { data: created, error } = await supabase
+      .from('circles')
+      .insert({
+        name: newCircleName.trim(),
+        invite_code: code,
+        created_by: session.user.id,
+      })
+      .select('id, name, invite_code')
+      .single();
+
+    if (error || !created) {
+      setCircleMessage(error?.message || 'Could not create circle.');
+      return;
+    }
+
+    await supabase.from('circle_members').insert({
+      circle_id: created.id,
+      user_id: session.user.id,
+    });
+
+    setNewCircleName('');
+    setCircleMessage(`Circle created! Share code: ${created.invite_code}`);
+    await loadCircles(session.user.id);
+    setSelectedCircleId(created.id);
+  };
+
+  const joinCircle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session?.user || !joinCode.trim()) return;
+    setCircleMessage('');
+
+    const { data: found, error } = await supabase
+      .from('circles')
+      .select('id, name, invite_code')
+      .eq('invite_code', joinCode.trim().toUpperCase())
+      .single();
+
+    if (error || !found) {
+      setCircleMessage('No circle found with that invite code.');
+      return;
+    }
+
+    const { error: joinErr } = await supabase.from('circle_members').insert({
+      circle_id: found.id,
+      user_id: session.user.id,
+    });
+
+    if (joinErr && !joinErr.message.toLowerCase().includes('duplicate')) {
+      setCircleMessage(joinErr.message);
+      return;
+    }
+
+    setJoinCode('');
+    setCircleMessage(`Joined ${found.name}!`);
+    await loadCircles(session.user.id);
+    setSelectedCircleId(found.id);
+  };
+
+  const completedCount = Object.values(checked).filter(Boolean).length;
+  const progressPct = (completedCount / 5) * 100;
+  const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    boxSizing: 'border-box',
+    background: '#0f172a',
+    color: '#f8fafc',
+    border: '1px solid #334155',
+    borderRadius: '10px',
+    padding: '10px 12px',
+    fontSize: '14px',
+  };
+
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        background: 'radial-gradient(circle at top, #132a2e 0%, #090d16 55%)',
+        color: '#f8fafc',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        padding: '24px 16px 40px',
+        display: 'flex',
+        justifyContent: 'center',
+      }}
+    >
+      <div style={{ width: '100%', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        {/* Header */}
+        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 700, letterSpacing: '-0.02em' }}>
+              Prayer Circles
+            </h1>
+            <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
+              {todayKey} · {locationLabel}
+            </p>
+          </div>
+          <button
+            onClick={useMyLocation}
+            style={{
+              background: 'rgba(255,255,255,0.06)',
+              color: '#34d399',
+              border: '1px solid rgba(52,211,153,0.25)',
+              borderRadius: '10px',
+              padding: '7px 11px',
+              fontSize: '12px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Use GPS
+          </button>
+        </header>
+
+        {/* Tab Bar */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '6px',
+            background: 'rgba(255,255,255,0.05)',
+            padding: '4px',
+            borderRadius: '12px',
+          }}
+        >
+          {(['today', 'circles'] as TabKey[]).map((key) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              style={{
+                padding: '8px',
+                borderRadius: '9px',
+                border: 'none',
+                background: tab === key ? '#10b981' : 'transparent',
+                color: tab === key ? '#022c22' : '#cbd5e1',
+                fontWeight: 600,
+                fontSize: '14px',
+                cursor: 'pointer',
+              }}
+            >
+              {key === 'today' ? 'Today' : 'Circles'}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'today' ? (
+          <>
+            {/* Next Prayer Hero Card */}
+            <div
+              style={{
+                background: 'linear-gradient(135deg, #065f46 0%, #0f172a 100%)',
+                border: '1px solid rgba(52,211,153,0.25)',
+                borderRadius: '20px',
+                padding: '20px',
+                boxShadow: '0 12px 30px rgba(0,0,0,0.35)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#a7f3d0' }}>
+                    {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
+                  </div>
+                  <div style={{ fontSize: '30px', fontWeight: 700, marginTop: '4px' }}>
+                    {nextPrayerInfo ? nextPrayerInfo.label : 'Done'}
+                  </div>
+                </div>
+                {nextPrayerInfo && (
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '22px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                      {formatTime(nextPrayerInfo.time)}
+                    </div>
+                    <div style={{ fontSize: '13px', color: '#6ee7b7', fontVariantNumeric: 'tabular-nums' }}>
+                      in {nextPrayerInfo.countdown}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ marginTop: '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#cbd5e1', marginBottom: '6px' }}>
+                  <span>Daily Progress</span>
+                  <span>{completedCount} / 5 completed</span>
+                </div>
+                <div style={{ height: '8px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${progressPct}%`,
+                      height: '100%',
+                      background: '#34d399',
+                      borderRadius: '999px',
+                      transition: 'width 0.25s ease',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Method Selector */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8' }}>
+              <span>Calculation method</span>
+              <select
+                value={method}
+                onChange={(e) => setMethod(e.target.value as MethodKey)}
+                style={{
+                  background: '#111827',
+                  color: '#f8fafc',
+                  border: '1px solid #334155',
+                  borderRadius: '8px',
+                  padding: '5px 8px',
+                  fontSize: '12px',
+                }}
+              >
+                {Object.entries(METHODS).map(([key, item]) => (
+                  <option key={key} value={key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Prayer List */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {PRAYERS.map(({ key, label, arabic }) => {
+                const isDone = checked[key];
+                const isNext = nextPrayerInfo?.key === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => togglePrayer(key)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '15px 16px',
+                      borderRadius: '14px',
+                      border: isDone
+                        ? '1px solid #10b981'
+                        : isNext
+                        ? '1px solid #34d399'
+                        : '1px solid rgba(255,255,255,0.08)',
+                      background: isDone
+                        ? 'rgba(16,185,129,0.16)'
+                        : isNext
+                        ? 'rgba(52,211,153,0.08)'
+                        : 'rgba(255,255,255,0.04)',
+                      color: '#f8fafc',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <span
+                        style={{
+                          width: '22px',
+                          height: '22px',
+                          borderRadius: '50%',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          background: isDone ? '#10b981' : 'transparent',
+                          border: isDone ? '1px solid #10b981' : '1px solid #64748b',
+                          color: isDone ? '#022c22' : 'transparent',
+                        }}
+                      >
+                        ✓
+                      </span>
+                      <div style={{ textAlign: 'left' }}>
+                        <div style={{ fontSize: '15px', fontWeight: 600 }}>
+                          {label}{' '}
+                          {isNext && !isDone && (
+                            <span style={{ fontSize: '10px', color: '#34d399', marginLeft: '6px', textTransform: 'uppercase' }}>
+                              Next
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#94a3b8' }}>{arabic}</div>
+                      </div>
+                    </div>
+                    <span style={{ fontSize: '15px', fontWeight: 600, color: isDone ? '#a7f3d0' : '#e2e8f0', fontVariantNumeric: 'tabular-nums' }}>
+                      {formatTime(times[key])}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : !session ? (
+          <form
+            onSubmit={handleAuth}
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.08)',
+              borderRadius: '16px',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: '18px' }}>
+              {authMode === 'signin' ? 'Sign in to join Circles' : 'Create your account'}
+            </h2>
+            {authMode === 'signup' && (
+              <input
+                style={inputStyle}
+                placeholder="Display name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                required
+              />
+            )}
+            <input
+              style={inputStyle}
+              type="email"
+              placeholder="Email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+            <input
+              style={inputStyle}
+              type="password"
+              placeholder="Password (min 6 chars)"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+            <button
+              type="submit"
+              style={{
+                background: '#10b981',
+                color: '#022c22',
+                border: 'none',
+                borderRadius: '10px',
+                padding: '10px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {authMode === 'signin' ? 'Sign in' : 'Sign up'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'signin' ? 'signup' : 'signin');
+                setAuthMessage('');
+              }}
+              style={{
+                background: 'transparent',
+                color: '#94a3b8',
+                border: 'none',
+                fontSize: '13px',
+                cursor: 'pointer',
+              }}
+            >
+              {authMode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
+            </button>
+            {authMessage && <p style={{ margin: 0, fontSize: '13px', color: '#6ee7b7' }}>{authMessage}</p>}
+          </form>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px', color: '#94a3b8' }}>
+              <span>Signed in as {session.user.email}</span>
+              <button
+                onClick={() => supabase.auth.signOut()}
+                style={{
+                  background: 'transparent',
+                  color: '#f87171',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+
+            {/* Create Circle */}
+            <form onSubmit={createCircle} style={{ display: 'flex', gap: '8px' }}>
+              <input
+                style={inputStyle}
+                placeholder="New circle name"
+                value={newCircleName}
+                onChange={(e) => setNewCircleName(e.target.value)}
+              />
+              <button
+                type="submit"
+                style={{
+                  background: '#10b981',
+                  color: '#022c22',
+                  border: 'none',
+                  borderRadius: '10px',
+                  padding: '0 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Create
+              </button>
+            </form>
+
+            {/* Join Circle */}
+            <form onSubmit={joinCircle} style={{ display: 'flex', gap: '8px' }}>
+              <input
+                style={inputStyle}
+                placeholder="Enter invite code"
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value)}
+              />
+              <button
+                type="submit"
+                style={{
+                  background: '#1e293b',
+                  color: '#34d399',
+                  border: '1px solid rgba(52,211,153,0.35)',
+                  borderRadius: '10px',
+                  padding: '0 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Join
+              </button>
+            </form>
+
+            {circleMessage && <p style={{ margin: 0, fontSize: '13px', color: '#6ee7b7' }}>{circleMessage}</p>}
+
+            {/* Circle Selector */}
+            {circles.length > 0 && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {circles.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => setSelectedCircleId(c.id)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '999px',
+                      border: selectedCircleId === c.id ? '1px solid #34d399' : '1px solid #334155',
+                      background: selectedCircleId === c.id ? 'rgba(16,185,129,0.2)' : '#111827',
+                      color: '#f8fafc',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Members Progress */}
+            {selectedCircle && (
+              <div
+                style={{
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  borderRadius: '16px',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{selectedCircle.name}</strong>
+                  <span style={{ fontSize: '12px', color: '#34d399', fontFamily: 'monospace' }}>
+                    Code: {selectedCircle.invite_code}
+                  </span>
+                </div>
+
+                {members.map((m) => {
+                  const count = Object.values(m.completed).filter(Boolean).length;
+                  return (
+                    <div
+                      key={m.user_id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        background: 'rgba(15,23,42,0.8)',
+                      }}
+                    >
+                      <span style={{ fontSize: '14px', fontWeight: 600 }}>{m.display_name}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          {PRAYERS.map(({ key }) => (
+                            <span
+                              key={key}
+                              title={key}
+                              style={{
+                                width: '10px',
+                                height: '10px',
+                                borderRadius: '50%',
+                                background: m.completed[key] ? '#10b981' : '#334155',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span style={{ fontSize: '13px', color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}>
+                          {count}/5
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
