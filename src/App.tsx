@@ -2914,7 +2914,7 @@ export default function App() {
                 cursor: 'pointer',
               }}
             >
-              <span>{isOpen ? '?' : '?'} {monthKey}</span>
+              <span>{isOpen ? '\u25be' : '\u25b8'} {monthKey}</span>
               <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d ? {monthTotal} logs</span>
             </button>
             {isOpen && (
