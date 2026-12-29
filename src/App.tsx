@@ -262,6 +262,9 @@ export default function App() {
     const saved = Number(localStorage.getItem('prayer-circle-before-end-mins'));
     return Number.isFinite(saved) && saved > 0 ? saved : 15;
   });
+  const [notifyCircleMissed, setNotifyCircleMissed] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-notify-missed') === 'true';
+  });
   const [notificationStatus, setNotificationStatus] = useState<string>(() => {
     if (typeof Notification === 'undefined') return 'Not supported on this device';
     if (Notification.permission === 'granted') return 'Permission granted';
@@ -351,6 +354,9 @@ export default function App() {
     localStorage.setItem('prayer-circle-before-end-mins', String(circleBeforeEndMins));
   }, [circleBeforeEndMins]);
   useEffect(() => {
+    localStorage.setItem('prayer-notify-missed', String(notifyCircleMissed));
+  }, [notifyCircleMissed]);
+  useEffect(() => {
     localStorage.setItem(`prayer-traveller-mode-${todayKey}`, String(travellerMode));
     if (!session?.user) return;
     (async () => {
@@ -423,7 +429,7 @@ export default function App() {
     [times, tomorrowTimes]
   );
 
-  // Client-side notifications (prayer start, self reminder, circle reminder)
+  // Client-side notifications (prayer start, self reminder, circle reminder, missed prayer)
   useEffect(() => {
     if (!notificationsEnabled || typeof Notification === 'undefined') return;
     if (Notification.permission !== 'granted') return;
@@ -493,6 +499,28 @@ export default function App() {
           }
         }
       }
+
+      if (notifyCircleMissed && now.getTime() >= endTime.getTime() && members.length > 0) {
+        const missedNames = members
+          .filter(
+            (m) =>
+              m.user_id !== session?.user?.id &&
+              !m.completed[p.key] &&
+              !m.traveller_mode
+          )
+          .map((m) => m.display_name);
+
+        if (missedNames.length > 0) {
+          const key = `${todayKey}-missed-${p.key}`;
+          if (!notifiedRef.current.has(key)) {
+            notifiedRef.current.add(key);
+            sendNotification(
+              `Missed ${p.label}`,
+              `${missedNames.join(', ')} missed ${p.label} before its window ended.`
+            );
+          }
+        }
+      }
     }
   }, [
     now,
@@ -504,6 +532,7 @@ export default function App() {
     selfBeforeEndMins,
     notifyCircleBeforeEnd,
     circleBeforeEndMins,
+    notifyCircleMissed,
     checked,
     members,
     session?.user?.id,
@@ -907,7 +936,9 @@ export default function App() {
 
     const list = (circleRows ?? []) as CircleInfo[];
     setCircles(list);
-    if (list.length > 0 && !selectedCircleId) {
+    if (list.length === 0) {
+      setSelectedCircleId(null);
+    } else if (!list.some((c) => c.id === selectedCircleId)) {
       setSelectedCircleId(list[0].id);
     }
   };
@@ -1070,6 +1101,29 @@ export default function App() {
     setCircleMessage(`Joined ${found.name}!`);
     await loadCircles(session.user.id);
     setSelectedCircleId(found.id);
+  };
+
+  const leaveCircle = async (circleId: string) => {
+    if (!session?.user) return;
+    setCircleMessage('');
+
+    const { error } = await supabase
+      .from('circle_members')
+      .delete()
+      .eq('circle_id', circleId)
+      .eq('user_id', session.user.id);
+
+    if (error) {
+      setCircleMessage(`Could not leave circle: ${error.message}`);
+      return;
+    }
+
+    const remaining = circles.filter((c) => c.id !== circleId);
+    setCircles(remaining);
+    setSelectedCircleId(remaining[0]?.id ?? null);
+    setMembers([]);
+    setCircleHistory([]);
+    setCircleMessage('You left the circle.');
   };
 
   const removeMember = async (circleId: string, userIdToRemove: string) => {
@@ -1578,6 +1632,27 @@ export default function App() {
                       </div>
                     )}
                   </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', color: '#e2e8f0' }}>Notify if someone misses a prayer</span>
+                    <button
+                      type="button"
+                      onClick={() => setNotifyCircleMissed((prev) => !prev)}
+                      style={{
+                        ...touchBtnBase,
+                        minHeight: '32px',
+                        background: notifyCircleMissed ? activeAccent.primary : '#1e293b',
+                        color: notifyCircleMissed ? activeAccent.ink : '#cbd5e1',
+                        border: 'none',
+                        borderRadius: '999px',
+                        padding: '0 11px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {notifyCircleMissed ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1867,11 +1942,33 @@ export default function App() {
 
                 {selectedCircle && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
-                      <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
-                      <span style={{ color: activeAccent.bright, fontFamily: 'monospace' }}>
-                        Code: {selectedCircle.invite_code}
-                      </span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                        <strong style={{ color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {selectedCircle.name}
+                        </strong>
+                        <span style={{ color: activeAccent.bright, fontFamily: 'monospace', flexShrink: 0 }}>
+                          {selectedCircle.invite_code}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => leaveCircle(selectedCircle.id)}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '30px',
+                          padding: '0 10px',
+                          borderRadius: '8px',
+                          background: 'rgba(248,113,113,0.14)',
+                          color: '#f87171',
+                          border: '1px solid rgba(248,113,113,0.35)',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          flexShrink: 0,
+                        }}
+                      >
+                        Leave
+                      </button>
                     </div>
                     {members.map((m) => {
                       const count = Object.values(m.completed).filter(Boolean).length;
