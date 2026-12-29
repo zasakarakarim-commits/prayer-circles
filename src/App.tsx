@@ -14,9 +14,10 @@ type PrayerStatus = 'none' | 'prayed' | 'late';
 type PrayerNameLang = 'en' | 'tr';
 type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
 type TabKey = 'today' | 'history' | 'more';
-type MoreTool = 'menu' | 'qibla' | 'tasbih';
+type MoreTool = 'menu' | 'qibla' | 'tasbih' | 'goal';
 type SettingsFolder = 'menu' | 'account' | 'appearance' | 'prayer' | 'notifications' | 'location';
 type HistoryScope = 'me' | 'circle';
+type GoalMode = 'count' | 'specific';
 type ThemeMode =
   | 'emerald'
   | 'midnight'
@@ -38,6 +39,12 @@ type DensityMode = 'comfortable' | 'compact';
 type ClockFormat = '24h' | '12h';
 type RadiusMode = 'sharp' | 'rounded' | 'soft';
 type LocationMode = 'gps' | 'custom';
+
+type PersonalGoalConfig = {
+  mode: GoalMode;
+  targetCount: number;
+  selectedPrayers: PrayerKey[];
+};
 
 type CircleInfo = {
   id: string;
@@ -305,6 +312,12 @@ const METHODS: Record<MethodKey, { label: string; create: () => CalculationParam
   UmmAlQura: { label: 'Umm al-Qura', create: () => CalculationMethod.UmmAlQura() },
 };
 
+const DEFAULT_GOAL: PersonalGoalConfig = {
+  mode: 'count',
+  targetCount: 5,
+  selectedPrayers: ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'],
+};
+
 const emptyStatuses = (): Record<PrayerKey, PrayerStatus> => ({
   fajr: 'none',
   dhuhr: 'none',
@@ -344,6 +357,26 @@ function makeInviteCode() {
 function getInitial(name: string): string {
   const trimmed = (name || '?').trim();
   return trimmed ? trimmed[0].toUpperCase() : '?';
+}
+
+function TurkishFlagIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={Math.round(size * 0.72)}
+      viewBox="0 0 28 20"
+      aria-hidden="true"
+      style={{ borderRadius: '2px', flexShrink: 0, display: 'inline-block' }}
+    >
+      <rect width="28" height="20" fill="#e30a17" />
+      <circle cx="10.2" cy="10" r="4.4" fill="#ffffff" />
+      <circle cx="11.5" cy="10" r="3.5" fill="#e30a17" />
+      <polygon
+        points="16.2,10 14.3,10.6 15.5,9 15.5,11 14.3,9.4"
+        fill="#ffffff"
+      />
+    </svg>
+  );
 }
 
 function getPrayerEndTimesForSchedule(
@@ -501,6 +534,28 @@ export default function App() {
     return saved === 'sharp' || saved === 'soft' ? saved : 'rounded';
   });
 
+  // Personal Goal
+  const [personalGoal, setPersonalGoal] = useState<PersonalGoalConfig>(() => {
+    try {
+      const saved = localStorage.getItem('prayer-personal-goal');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<PersonalGoalConfig>;
+        const mode: GoalMode = parsed.mode === 'specific' ? 'specific' : 'count';
+        const targetCount =
+          typeof parsed.targetCount === 'number' && parsed.targetCount >= 1 && parsed.targetCount <= 5
+            ? parsed.targetCount
+            : 5;
+        const selectedPrayers = Array.isArray(parsed.selectedPrayers)
+          ? parsed.selectedPrayers.filter((k): k is PrayerKey => PRAYER_KEYS.includes(k as PrayerKey))
+          : DEFAULT_GOAL.selectedPrayers;
+        return { mode, targetCount, selectedPrayers };
+      }
+    } catch {
+      // ignore malformed goal
+    }
+    return DEFAULT_GOAL;
+  });
+
   // Notification settings
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
     return localStorage.getItem('prayer-notifications') === 'true';
@@ -628,13 +683,14 @@ export default function App() {
     return isIos && !standalone;
   }, []);
 
-  // Persist appearance & settings
+  // Persist appearance, goal & settings
   useEffect(() => localStorage.setItem('prayer-theme', theme), [theme]);
   useEffect(() => localStorage.setItem('prayer-accent', accent), [accent]);
   useEffect(() => localStorage.setItem('prayer-density', density), [density]);
   useEffect(() => localStorage.setItem('prayer-clock-format', clockFormat), [clockFormat]);
   useEffect(() => localStorage.setItem('prayer-name-lang', prayerNameLang), [prayerNameLang]);
   useEffect(() => localStorage.setItem('prayer-radius-mode', radiusMode), [radiusMode]);
+  useEffect(() => localStorage.setItem('prayer-personal-goal', JSON.stringify(personalGoal)), [personalGoal]);
   useEffect(() => localStorage.setItem('prayer-tasbih-count', String(tasbihCount)), [tasbihCount]);
   useEffect(() => localStorage.setItem('prayer-tasbih-target', String(tasbihTarget)), [tasbihTarget]);
   useEffect(() => localStorage.setItem('prayer-tasbih-label', tasbihLabel), [tasbihLabel]);
@@ -1835,8 +1891,33 @@ export default function App() {
     await loadCircleMembers(circleId);
   };
 
+  const getGoalProgress = (map: Record<PrayerKey, PrayerStatus>) => {
+    if (personalGoal.mode === 'specific') {
+      const targets = personalGoal.selectedPrayers;
+      if (targets.length === 0) {
+        return { done: 0, total: 0, pct: 0, met: false };
+      }
+      const done = targets.filter((k) => isCompletedStatus(map[k])).length;
+      return {
+        done,
+        total: targets.length,
+        pct: Math.min(100, (done / targets.length) * 100),
+        met: done >= targets.length,
+      };
+    }
+    const done = countCompleted(map);
+    const total = Math.max(1, personalGoal.targetCount);
+    return {
+      done,
+      total,
+      pct: Math.min(100, (done / total) * 100),
+      met: done >= total,
+    };
+  };
+
   const completedCount = countCompleted(checked);
   const progressPct = (completedCount / 5) * 100;
+  const todayGoalProgress = getGoalProgress(checked);
   const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
 
   const activeTheme = THEMES[theme];
@@ -2604,7 +2685,7 @@ export default function App() {
             )}
           </div>
         ) : (
-          /* More Tab: 2-column floating rounded squares + Qibla Compass & Tasbih Counter */
+          /* More Tab: 2-column floating rounded squares + Qibla, Tasbih & Personal Goal */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {moreTool === 'menu' ? (
               <div
@@ -2736,6 +2817,308 @@ export default function App() {
                     </div>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMoreTool('goal')}
+                  style={{
+                    ...touchBtnBase,
+                    gridColumn: '1 / -1',
+                    padding: '16px',
+                    borderRadius: radiusMode === 'sharp' ? '12px' : '22px',
+                    border: todayGoalProgress.met ? '1.5px solid #22c55e' : cardBorder,
+                    background: todayGoalProgress.met ? 'rgba(34, 197, 94, 0.14)' : cardBg,
+                    color: '#f8fafc',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    boxShadow: '0 10px 24px rgba(0, 0, 0, 0.28)',
+                    backdropFilter: 'blur(12px)',
+                    textAlign: 'left',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <span
+                        style={{
+                          width: '40px',
+                          height: '40px',
+                          borderRadius: '12px',
+                          background: todayGoalProgress.met
+                            ? 'rgba(34, 197, 94, 0.22)'
+                            : activeAccent.tintBg,
+                          border: todayGoalProgress.met
+                            ? '1px solid rgba(34, 197, 94, 0.5)'
+                            : `1px solid ${activeAccent.tintBorder}`,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: todayGoalProgress.met ? '#4ade80' : activeAccent.bright,
+                          fontSize: '18px',
+                          fontWeight: 700,
+                        }}
+                      >
+                        ◎
+                      </span>
+                      <div>
+                        <div style={{ fontSize: '14px', fontWeight: 700 }}>Personal Goal</div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                          {personalGoal.mode === 'specific'
+                            ? `${personalGoal.selectedPrayers.length} selected prayers`
+                            : `${personalGoal.targetCount} prayers / day`}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        color: todayGoalProgress.met ? '#4ade80' : activeAccent.bright,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {todayGoalProgress.done}/{todayGoalProgress.total}
+                    </span>
+                  </div>
+                  <div style={{ height: '7px', borderRadius: '999px', background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${todayGoalProgress.pct}%`,
+                        height: '100%',
+                        background: todayGoalProgress.met ? '#22c55e' : activeAccent.bright,
+                        borderRadius: '999px',
+                        transition: 'width 0.25s ease',
+                      }}
+                    />
+                  </div>
+                </button>
+              </div>
+            ) : moreTool === 'goal' ? (
+              <div
+                style={{
+                  padding: '18px',
+                  borderRadius: cardRadius,
+                  background: cardBg,
+                  border: cardBorder,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => setMoreTool('menu')}
+                    style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
+                  >
+                    ← Back
+                  </button>
+                  <strong>Personal Goal</strong>
+                  <span style={{ width: '48px' }} />
+                </div>
+
+                {/* Goal Mode Switch */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    background: 'rgba(2,6,23,0.45)',
+                    padding: '3px',
+                    borderRadius: '11px',
+                    gap: '4px',
+                  }}
+                >
+                  {(
+                    [
+                      { key: 'count', label: 'Prayer count' },
+                      { key: 'specific', label: 'Specific prayers' },
+                    ] as const
+                  ).map((item) => {
+                    const active = personalGoal.mode === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setPersonalGoal((prev) => ({ ...prev, mode: item.key }))}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '36px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          background: active ? activeAccent.primary : 'transparent',
+                          color: active ? activeAccent.ink : '#cbd5e1',
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {personalGoal.mode === 'count' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', color: '#94a3b8' }}>Daily prayer target</span>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '6px' }}>
+                      {[1, 2, 3, 4, 5].map((n) => {
+                        const active = personalGoal.targetCount === n;
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setPersonalGoal((prev) => ({ ...prev, targetCount: n }))}
+                            style={{
+                              ...touchBtnBase,
+                              minHeight: '38px',
+                              borderRadius: '10px',
+                              border: active ? `1.5px solid ${activeAccent.bright}` : `1px solid ${activeTheme.border}`,
+                              background: active ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                              color: active ? activeAccent.bright : '#f8fafc',
+                              fontSize: '13px',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', color: '#94a3b8' }}>Select which prayers to hit today</span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {PRAYERS.map(({ key }) => {
+                        const selected = personalGoal.selectedPrayers.includes(key);
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() =>
+                              setPersonalGoal((prev) => {
+                                const exists = prev.selectedPrayers.includes(key);
+                                const next = exists
+                                  ? prev.selectedPrayers.filter((k) => k !== key)
+                                  : [...prev.selectedPrayers, key];
+                                return { ...prev, selectedPrayers: next };
+                              })
+                            }
+                            style={{
+                              ...touchBtnBase,
+                              minHeight: '36px',
+                              padding: '0 12px',
+                              borderRadius: '999px',
+                              border: selected
+                                ? `1.5px solid ${activeAccent.bright}`
+                                : `1px solid ${activeTheme.border}`,
+                              background: selected ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                              color: selected ? activeAccent.bright : '#cbd5e1',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {selected ? '✓ ' : ''}
+                            {getPrayerLabel(key)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Today's Progression */}
+                <div
+                  style={{
+                    padding: '12px',
+                    borderRadius: '12px',
+                    background: 'rgba(2,6,23,0.45)',
+                    border: todayGoalProgress.met
+                      ? '1px solid rgba(34, 197, 94, 0.5)'
+                      : `1px solid ${activeTheme.border}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 700 }}>Today&apos;s Progression</span>
+                    <span
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        color: todayGoalProgress.met ? '#4ade80' : activeAccent.bright,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {todayGoalProgress.done} / {todayGoalProgress.total}
+                    </span>
+                  </div>
+                  <div style={{ height: '9px', borderRadius: '999px', background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${todayGoalProgress.pct}%`,
+                        height: '100%',
+                        background: todayGoalProgress.met ? '#22c55e' : activeAccent.bright,
+                        borderRadius: '999px',
+                        transition: 'width 0.25s ease',
+                      }}
+                    />
+                  </div>
+                  <div style={{ fontSize: '11px', color: todayGoalProgress.met ? '#86efac' : '#94a3b8' }}>
+                    {personalGoal.mode === 'specific' && personalGoal.selectedPrayers.length === 0
+                      ? 'Pick at least one prayer above to track.'
+                      : todayGoalProgress.met
+                      ? 'Goal completed for today!'
+                      : `${Math.max(0, todayGoalProgress.total - todayGoalProgress.done)} more to hit your goal.`}
+                  </div>
+                </div>
+
+                {/* Recent Days Progression */}
+                {history.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Recent days</span>
+                    {history.slice(0, 7).map((day) => {
+                      const prog = getGoalProgress(day.completed);
+                      return (
+                        <div
+                          key={day.date}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            fontSize: '12px',
+                          }}
+                        >
+                          <span style={{ width: '66px', color: '#cbd5e1', flexShrink: 0 }}>
+                            {formatDayLabel(day.date)}
+                          </span>
+                          <div style={{ flex: 1, height: '6px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${prog.pct}%`,
+                                height: '100%',
+                                background: prog.met ? '#22c55e' : activeAccent.primary,
+                                borderRadius: '999px',
+                              }}
+                            />
+                          </div>
+                          <span
+                            style={{
+                              width: '38px',
+                              textAlign: 'right',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: prog.met ? '#4ade80' : '#94a3b8',
+                              fontWeight: prog.met ? 700 : 500,
+                            }}
+                          >
+                            {prog.done}/{prog.total}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : moreTool === 'qibla' ? (
               <div
@@ -3793,30 +4176,53 @@ export default function App() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     <span style={{ fontSize: '11px', color: '#94a3b8' }}>Prayer names</span>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
-                      {(
-                        [
-                          { key: 'en', label: 'English' },
-                          { key: 'tr', label: 'Türkçe' },
-                        ] as const
-                      ).map(({ key, label: langLabel }) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setPrayerNameLang(key)}
-                          style={{
-                            ...touchBtnBase,
-                            minHeight: '34px',
-                            borderRadius: '8px',
-                            border: prayerNameLang === key ? `1px solid ${activeAccent.bright}` : 'none',
-                            background: prayerNameLang === key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                            color: '#f8fafc',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {langLabel}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setPrayerNameLang('en')}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          borderRadius: '8px',
+                          border: prayerNameLang === 'en' ? `1px solid ${activeAccent.bright}` : 'none',
+                          background: prayerNameLang === 'en' ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        English
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrayerNameLang('tr')}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          borderRadius: '8px',
+                          border:
+                            prayerNameLang === 'tr'
+                              ? '1.5px solid #fca5a5'
+                              : '1px solid rgba(227,10,23,0.55)',
+                          background:
+                            prayerNameLang === 'tr'
+                              ? 'linear-gradient(135deg, #b91c1c 0%, #e30a17 100%)'
+                              : 'rgba(227,10,23,0.22)',
+                          color: '#ffffff',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '5px',
+                          boxShadow:
+                            prayerNameLang === 'tr'
+                              ? '0 0 14px rgba(227,10,23,0.45)'
+                              : 'none',
+                        }}
+                      >
+                        <TurkishFlagIcon size={15} />
+                        <span>Türkçe</span>
+                      </button>
                     </div>
                   </div>
 
