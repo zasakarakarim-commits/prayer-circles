@@ -318,6 +318,28 @@ export default function App() {
     );
   };
 
+  // Realtime updates for prayer_logs
+  useEffect(() => {
+    if (!session?.user) return;
+
+    const channel = supabase
+      .channel('prayer-logs-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'prayer_logs' },
+        () => {
+          if (selectedCircleId) {
+            loadCircleMembers(selectedCircleId);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [session?.user?.id, selectedCircleId, todayKey]);
+
   const createCircle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session?.user || !newCircleName.trim()) return;
