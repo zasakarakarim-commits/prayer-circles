@@ -17,12 +17,25 @@ type TabKey = 'today' | 'history' | 'more';
 type MoreTool = 'menu' | 'qibla' | 'tasbih';
 type SettingsFolder = 'menu' | 'account' | 'appearance' | 'prayer' | 'notifications' | 'location';
 type HistoryScope = 'me' | 'circle';
-type ThemeMode = 'emerald' | 'midnight' | 'slate' | 'sandstone';
-type AccentKey = 'emerald' | 'sky' | 'amber' | 'rose';
+type ThemeMode =
+  | 'emerald'
+  | 'midnight'
+  | 'slate'
+  | 'sandstone'
+  | 'crimson'
+  | 'forest'
+  | 'indigo';
+type AccentKey =
+  | 'emerald'
+  | 'sky'
+  | 'amber'
+  | 'rose'
+  | 'violet'
+  | 'teal'
+  | 'coral'
+  | 'lime';
 type DensityMode = 'comfortable' | 'compact';
 type ClockFormat = '24h' | '12h';
-type FontScale = 'sm' | 'md' | 'lg';
-type CardStyleMode = 'glass' | 'solid' | 'outline';
 type RadiusMode = 'sharp' | 'rounded' | 'soft';
 type LocationMode = 'gps' | 'custom';
 
@@ -116,6 +129,30 @@ const THEMES: Record<
     card: 'rgba(255,247,237,0.05)',
     border: 'rgba(253,186,116,0.16)',
   },
+  crimson: {
+    label: 'Crimson Night',
+    bg: 'radial-gradient(circle at top, #31121b 0%, #0c070b 60%)',
+    heroEnd: '#1b0b12',
+    surface: 'rgba(26,11,17,0.97)',
+    card: 'rgba(255,228,235,0.05)',
+    border: 'rgba(251,113,133,0.18)',
+  },
+  forest: {
+    label: 'Deep Forest',
+    bg: 'radial-gradient(circle at top, #0f291e 0%, #060d0a 62%)',
+    heroEnd: '#0b1a14',
+    surface: 'rgba(10,25,19,0.97)',
+    card: 'rgba(209,250,229,0.05)',
+    border: 'rgba(52,211,153,0.16)',
+  },
+  indigo: {
+    label: 'Indigo Vault',
+    bg: 'radial-gradient(circle at top, #1d1b4b 0%, #070814 60%)',
+    heroEnd: '#11132b',
+    surface: 'rgba(16,18,40,0.97)',
+    card: 'rgba(224,231,255,0.05)',
+    border: 'rgba(129,140,248,0.2)',
+  },
 };
 
 const ACCENTS: Record<
@@ -170,6 +207,46 @@ const ACCENTS: Record<
     heroStart: '#be123c',
     tintBg: 'rgba(244,63,94,0.16)',
     tintBorder: 'rgba(251,113,133,0.35)',
+  },
+  violet: {
+    label: 'Violet',
+    primary: '#8b5cf6',
+    bright: '#a78bfa',
+    softText: '#ddd6fe',
+    ink: '#2e1065',
+    heroStart: '#5b21b6',
+    tintBg: 'rgba(139,92,246,0.16)',
+    tintBorder: 'rgba(167,139,250,0.35)',
+  },
+  teal: {
+    label: 'Teal',
+    primary: '#14b8a6',
+    bright: '#2dd4bf',
+    softText: '#99f6e4',
+    ink: '#042f2e',
+    heroStart: '#0f766e',
+    tintBg: 'rgba(20,184,166,0.16)',
+    tintBorder: 'rgba(45,212,191,0.35)',
+  },
+  coral: {
+    label: 'Coral',
+    primary: '#f97316',
+    bright: '#fb923c',
+    softText: '#fed7aa',
+    ink: '#431407',
+    heroStart: '#c2410c',
+    tintBg: 'rgba(249,115,22,0.16)',
+    tintBorder: 'rgba(251,146,60,0.35)',
+  },
+  lime: {
+    label: 'Lime',
+    primary: '#84cc16',
+    bright: '#a3e635',
+    softText: '#ecfccb',
+    ink: '#1a2e05',
+    heroStart: '#4d7c0f',
+    tintBg: 'rgba(132,204,22,0.16)',
+    tintBorder: 'rgba(163,230,53,0.35)',
   },
 };
 
@@ -419,14 +496,6 @@ export default function App() {
   const [prayerNameLang, setPrayerNameLang] = useState<PrayerNameLang>(() => {
     return localStorage.getItem('prayer-name-lang') === 'tr' ? 'tr' : 'en';
   });
-  const [fontScale, setFontScale] = useState<FontScale>(() => {
-    const saved = localStorage.getItem('prayer-font-scale') as FontScale | null;
-    return saved === 'sm' || saved === 'lg' ? saved : 'md';
-  });
-  const [cardStyle, setCardStyle] = useState<CardStyleMode>(() => {
-    const saved = localStorage.getItem('prayer-card-style') as CardStyleMode | null;
-    return saved === 'solid' || saved === 'outline' ? saved : 'glass';
-  });
   const [radiusMode, setRadiusMode] = useState<RadiusMode>(() => {
     const saved = localStorage.getItem('prayer-radius-mode') as RadiusMode | null;
     return saved === 'sharp' || saved === 'soft' ? saved : 'rounded';
@@ -565,8 +634,6 @@ export default function App() {
   useEffect(() => localStorage.setItem('prayer-density', density), [density]);
   useEffect(() => localStorage.setItem('prayer-clock-format', clockFormat), [clockFormat]);
   useEffect(() => localStorage.setItem('prayer-name-lang', prayerNameLang), [prayerNameLang]);
-  useEffect(() => localStorage.setItem('prayer-font-scale', fontScale), [fontScale]);
-  useEffect(() => localStorage.setItem('prayer-card-style', cardStyle), [cardStyle]);
   useEffect(() => localStorage.setItem('prayer-radius-mode', radiusMode), [radiusMode]);
   useEffect(() => localStorage.setItem('prayer-tasbih-count', String(tasbihCount)), [tasbihCount]);
   useEffect(() => localStorage.setItem('prayer-tasbih-target', String(tasbihTarget)), [tasbihTarget]);
@@ -1775,18 +1842,9 @@ export default function App() {
   const activeTheme = THEMES[theme];
   const activeAccent = ACCENTS[accent];
   const isCompact = density === 'compact';
-  const fontMult = fontScale === 'sm' ? 0.93 : fontScale === 'lg' ? 1.09 : 1;
   const cardRadius = radiusMode === 'sharp' ? '8px' : radiusMode === 'soft' ? '22px' : '15px';
-  const cardBg =
-    cardStyle === 'solid'
-      ? activeTheme.surface
-      : cardStyle === 'outline'
-      ? 'transparent'
-      : activeTheme.card;
-  const cardBorder =
-    cardStyle === 'outline'
-      ? `1.5px solid ${activeAccent.tintBorder}`
-      : `1px solid ${activeTheme.border}`;
+  const cardBg = activeTheme.card;
+  const cardBorder = `1px solid ${activeTheme.border}`;
 
   const touchBtnBase: React.CSSProperties = {
     minHeight: '40px',
@@ -1832,7 +1890,7 @@ export default function App() {
         background: activeTheme.bg,
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
-        fontSize: `${Math.round(16 * fontMult)}px`,
+        fontSize: '16px',
         paddingTop: 'calc(14px + env(safe-area-inset-top))',
         paddingBottom: 'calc(96px + env(safe-area-inset-bottom))',
         paddingLeft: 'calc(14px + env(safe-area-inset-left))',
@@ -3505,43 +3563,111 @@ export default function App() {
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '12px',
+                  gap: '14px',
                   padding: '12px',
                   borderRadius: '12px',
                   background: activeTheme.card,
                 }}
               >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Theme</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                    {(Object.keys(THEMES) as ThemeMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setTheme(mode)}
-                        style={{
-                          ...touchBtnBase,
-                          padding: '8px',
-                          borderRadius: '10px',
-                          border:
-                            theme === mode
-                              ? `1px solid ${activeAccent.bright}`
+                {/* Horizontal Theme Preview Bar */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Themes</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '10px',
+                      overflowX: 'auto',
+                      paddingBottom: '6px',
+                      WebkitOverflowScrolling: 'touch',
+                    }}
+                  >
+                    {(Object.keys(THEMES) as ThemeMode[]).map((mode) => {
+                      const t = THEMES[mode];
+                      const selected = theme === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setTheme(mode)}
+                          style={{
+                            ...touchBtnBase,
+                            flexShrink: 0,
+                            width: '112px',
+                            padding: '8px',
+                            borderRadius: '14px',
+                            border: selected
+                              ? `2px solid ${activeAccent.bright}`
                               : `1px solid ${activeTheme.border}`,
-                          background: theme === mode ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                          color: '#f8fafc',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {THEMES[mode].label}
-                      </button>
-                    ))}
+                            background: t.bg,
+                            color: '#f8fafc',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '7px',
+                            textAlign: 'left',
+                            boxShadow: selected ? `0 0 0 1px ${activeAccent.tintBorder}` : 'none',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '100%',
+                              height: '44px',
+                              borderRadius: '9px',
+                              background: `linear-gradient(135deg, ${activeAccent.heroStart} 0%, ${t.heroEnd} 100%)`,
+                              border: `1px solid ${t.border}`,
+                              padding: '6px',
+                              boxSizing: 'border-box',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'space-between',
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: '62%',
+                                height: '5px',
+                                borderRadius: '999px',
+                                background: activeAccent.bright,
+                              }}
+                            />
+                            <div
+                              style={{
+                                width: '100%',
+                                height: '6px',
+                                borderRadius: '4px',
+                                background: t.card,
+                              }}
+                            />
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: selected ? 700 : 600,
+                              color: selected ? activeAccent.bright : '#e2e8f0',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {t.label}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Accent color</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                {/* Horizontal Accent Preview Bar */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Accent colors</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '10px',
+                      overflowX: 'auto',
+                      paddingBottom: '6px',
+                      WebkitOverflowScrolling: 'touch',
+                    }}
+                  >
                     {(Object.keys(ACCENTS) as AccentKey[]).map((key) => {
                       const item = ACCENTS[key];
                       const selected = accent === key;
@@ -3552,27 +3678,59 @@ export default function App() {
                           onClick={() => setAccent(key)}
                           style={{
                             ...touchBtnBase,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '5px',
-                            borderRadius: '10px',
-                            border: selected ? `1.5px solid ${item.bright}` : `1px solid ${activeTheme.border}`,
-                            background: selected ? 'rgba(255,255,255,0.08)' : 'rgba(2,6,23,0.45)',
+                            flexShrink: 0,
+                            width: '92px',
+                            padding: '8px',
+                            borderRadius: '14px',
+                            border: selected ? `2px solid ${item.bright}` : `1px solid ${activeTheme.border}`,
+                            background: 'rgba(2,6,23,0.55)',
                             color: '#f8fafc',
-                            fontSize: '11px',
-                            fontWeight: 600,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '7px',
+                            alignItems: 'flex-start',
                           }}
                         >
+                          <div
+                            style={{
+                              width: '100%',
+                              height: '36px',
+                              borderRadius: '9px',
+                              background: `linear-gradient(135deg, ${item.heroStart} 0%, ${item.primary} 100%)`,
+                              border: `1px solid ${item.tintBorder}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '0 8px',
+                              boxSizing: 'border-box',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: '12px',
+                                height: '12px',
+                                borderRadius: '50%',
+                                background: item.bright,
+                              }}
+                            />
+                            <span
+                              style={{
+                                width: '24px',
+                                height: '6px',
+                                borderRadius: '999px',
+                                background: item.softText,
+                              }}
+                            />
+                          </div>
                           <span
                             style={{
-                              width: '10px',
-                              height: '10px',
-                              borderRadius: '50%',
-                              background: item.primary,
+                              fontSize: '11px',
+                              fontWeight: selected ? 700 : 600,
+                              color: selected ? item.bright : '#e2e8f0',
                             }}
-                          />
-                          {item.label}
+                          >
+                            {item.label}
+                          </span>
                         </button>
                       );
                     })}
@@ -3631,94 +3789,32 @@ export default function App() {
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Prayer names</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
-                    {(
-                      [
-                        { key: 'en', label: 'English' },
-                        { key: 'tr', label: 'Türkçe' },
-                      ] as const
-                    ).map(({ key, label: langLabel }) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setPrayerNameLang(key)}
-                        style={{
-                          ...touchBtnBase,
-                          minHeight: '34px',
-                          borderRadius: '8px',
-                          border: prayerNameLang === key ? `1px solid ${activeAccent.bright}` : 'none',
-                          background: prayerNameLang === key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                          color: '#f8fafc',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {langLabel}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Font size</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
-                    {(
-                      [
-                        { key: 'sm', label: 'Small' },
-                        { key: 'md', label: 'Normal' },
-                        { key: 'lg', label: 'Large' },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => setFontScale(item.key)}
-                        style={{
-                          ...touchBtnBase,
-                          minHeight: '34px',
-                          borderRadius: '8px',
-                          border: fontScale === item.key ? `1px solid ${activeAccent.bright}` : 'none',
-                          background: fontScale === item.key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                          color: '#f8fafc',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Card style</span>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Prayer names</span>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
                       {(
                         [
-                          { key: 'glass', label: 'Glass' },
-                          { key: 'solid', label: 'Solid' },
-                          { key: 'outline', label: 'Outline' },
+                          { key: 'en', label: 'English' },
+                          { key: 'tr', label: 'Türkçe' },
                         ] as const
-                      ).map((item) => (
+                      ).map(({ key, label: langLabel }) => (
                         <button
-                          key={item.key}
+                          key={key}
                           type="button"
-                          onClick={() => setCardStyle(item.key)}
+                          onClick={() => setPrayerNameLang(key)}
                           style={{
                             ...touchBtnBase,
                             minHeight: '34px',
                             borderRadius: '8px',
-                            border: cardStyle === item.key ? `1px solid ${activeAccent.bright}` : 'none',
-                            background: cardStyle === item.key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                            border: prayerNameLang === key ? `1px solid ${activeAccent.bright}` : 'none',
+                            background: prayerNameLang === key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
                             color: '#f8fafc',
                             fontSize: '11px',
                             fontWeight: 600,
                           }}
                         >
-                          {item.label}
+                          {langLabel}
                         </button>
                       ))}
                     </div>
