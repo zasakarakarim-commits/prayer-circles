@@ -533,7 +533,12 @@ export default function App() {
 
   const [now, setNow] = useState(() => new Date());
   const todayKey = getLocalDateKey(now);
-  const storageKey = `prayer-log-${todayKey}`;
+  const yesterdayKey = getLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const [dateOffset, setDateOffset] = useState<0 | -1>(0);
+  const [showYesterdayOption, setShowYesterdayOption] = useState(false);
+  const activeDateKey = dateOffset === -1 ? yesterdayKey : todayKey;
+  const isViewingYesterday = dateOffset === -1;
+  const storageKey = `prayer-log-${activeDateKey}`;
 
   const [toast, setToast] = useState('');
   const toastTimerRef = useRef<number | null>(null);
@@ -849,8 +854,8 @@ export default function App() {
     } catch {
       setChecked(emptyStatuses());
     }
-    setTravellerMode(localStorage.getItem(`prayer-traveller-mode-${todayKey}`) === 'true');
-    setMenstrualMode(localStorage.getItem(`prayer-menstrual-mode-${todayKey}`) === 'true');
+    setTravellerMode(localStorage.getItem(`prayer-traveller-mode-${activeDateKey}`) === 'true');
+    setMenstrualMode(localStorage.getItem(`prayer-menstrual-mode-${activeDateKey}`) === 'true');
   }, [storageKey, todayKey]);
 
   useEffect(() => {
@@ -1137,8 +1142,14 @@ export default function App() {
 
         if (missedNames.length > 0) {
           const key = `${todayKey}-missed-${p.key}`;
-          if (!notifiedRef.current.has(key)) {
+          const sig = missedNames.slice().sort().join(',');
+          const storageKey = 'prayer-circles-missed-sent-v1';
+          let sent: Record<string, string> = {};
+          try { sent = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch {}
+          if (!notifiedRef.current.has(key) && sent[key] !== sig) {
             notifiedRef.current.add(key);
+            sent[key] = sig;
+            try { localStorage.setItem(storageKey, JSON.stringify(sent)); } catch {}
             sendAlert(
               `Missed ${label}`,
               `${missedNames.join(', ')} missed ${label} before their window ended.`
@@ -1738,13 +1749,13 @@ export default function App() {
         .from('prayer_logs')
         .delete()
         .eq('user_id', session.user.id)
-        .eq('prayer_date', todayKey)
+        .eq('prayer_date', activeDateKey)
         .eq('prayer_name', key);
     } else {
       await supabase.from('prayer_logs').upsert(
         {
           user_id: session.user.id,
-          prayer_date: todayKey,
+          prayer_date: activeDateKey,
           prayer_name: key,
           status,
           updated_at: new Date().toISOString(),
@@ -2210,7 +2221,32 @@ export default function App() {
                   textOverflow: 'ellipsis',
                 }}
               >
-                {todayKey} · {locationConfig.label}
+                <span
+                  onClick={() => {
+                    if (isViewingYesterday) {
+                      setDateOffset(0);
+                      setShowYesterdayOption(false);
+                    } else {
+                      setShowYesterdayOption((prev) => !prev);
+                    }
+                  }}
+                  style={{ cursor: 'pointer', textDecoration: isViewingYesterday ? 'underline' : 'none' }}
+                >
+                  {isViewingYesterday ? `Yesterday (${activeDateKey})` : todayKey}
+                </span>
+                {!isViewingYesterday && showYesterdayOption && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateOffset(-1);
+                      setShowYesterdayOption(false);
+                    }}
+                    style={{ marginLeft: '6px', padding: '1px 6px', fontSize: '10px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.08)', color: '#e2e8f0', cursor: 'pointer' }}
+                  >
+                    Yesterday
+                  </button>
+                )}
+                {' · '}{locationConfig.label}
                 {travellerMode ? '· Traveller' : ''}
                 {menstrualMode ? '· Cycle' : ''}
               </p>
