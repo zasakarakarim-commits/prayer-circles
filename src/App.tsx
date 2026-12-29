@@ -1105,10 +1105,13 @@ export default function App() {
                             <div style={{ display: 'inline-flex', gap: '3px', marginLeft: '4px' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
+                                const prayerPassed = times[key].getTime() < now.getTime();
+                                const isMissed = !memberDone && prayerPassed;
+
                                 return (
                                   <span
                                     key={m.user_id}
-                                    title={`${m.display_name}: ${memberDone ? 'Prayed' : 'Not yet'}`}
+                                    title={`${m.display_name}: ${memberDone ? 'Prayed' : isMissed ? 'Missed' : 'Not yet'}`}
                                     style={{
                                       width: '18px',
                                       height: '18px',
@@ -1118,10 +1121,20 @@ export default function App() {
                                       display: 'inline-flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
-                                      background: memberDone ? '#10b981' : 'rgba(51,65,85,0.7)',
-                                      color: memberDone ? '#022c22' : '#94a3b8',
+                                      background: memberDone
+                                        ? '#10b981'
+                                        : isMissed
+                                        ? 'rgba(239,68,68,0.25)'
+                                        : 'rgba(51,65,85,0.7)',
+                                      color: memberDone
+                                        ? '#022c22'
+                                        : isMissed
+                                        ? '#fca5a5'
+                                        : '#94a3b8',
                                       border: memberDone
                                         ? '1px solid #34d399'
+                                        : isMissed
+                                        ? '1px solid #ef4444'
                                         : '1px solid rgba(148,163,184,0.25)',
                                     }}
                                   >
