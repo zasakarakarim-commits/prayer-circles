@@ -12,7 +12,10 @@ type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
 type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
 type TabKey = 'today' | 'history';
 type HistoryScope = 'me' | 'circle';
-type AppearanceMode = 'emerald' | 'midnight';
+type ThemeMode = 'emerald' | 'midnight' | 'slate' | 'sandstone';
+type AccentKey = 'emerald' | 'sky' | 'amber' | 'rose';
+type DensityMode = 'comfortable' | 'compact';
+type ClockFormat = '24h' | '12h';
 type LocationMode = 'gps' | 'custom';
 
 type CircleInfo = {
@@ -48,6 +51,99 @@ type SavedLocation = {
   label: string;
   lat: number;
   lng: number;
+};
+
+const THEMES: Record<
+  ThemeMode,
+  { label: string; bg: string; heroEnd: string; surface: string; card: string; border: string }
+> = {
+  emerald: {
+    label: 'Emerald Dark',
+    bg: 'radial-gradient(circle at top, #132a2e 0%, #090d16 58%)',
+    heroEnd: '#0f172a',
+    surface: 'rgba(15,23,42,0.95)',
+    card: 'rgba(255,255,255,0.045)',
+    border: 'rgba(255,255,255,0.09)',
+  },
+  midnight: {
+    label: 'Midnight OLED',
+    bg: '#04060a',
+    heroEnd: '#080c14',
+    surface: '#0a0e17',
+    card: '#0e1420',
+    border: 'rgba(255,255,255,0.07)',
+  },
+  slate: {
+    label: 'Slate Dusk',
+    bg: 'radial-gradient(circle at top, #1e293b 0%, #0b1120 62%)',
+    heroEnd: '#0f172a',
+    surface: 'rgba(15,23,42,0.96)',
+    card: 'rgba(30,41,59,0.45)',
+    border: 'rgba(148,163,184,0.16)',
+  },
+  sandstone: {
+    label: 'Sandstone',
+    bg: 'radial-gradient(circle at top, #2c2119 0%, #100c0a 60%)',
+    heroEnd: '#1c1512',
+    surface: 'rgba(28,21,18,0.96)',
+    card: 'rgba(255,247,237,0.045)',
+    border: 'rgba(253,186,116,0.14)',
+  },
+};
+
+const ACCENTS: Record<
+  AccentKey,
+  {
+    label: string;
+    primary: string;
+    bright: string;
+    softText: string;
+    ink: string;
+    heroStart: string;
+    tintBg: string;
+    tintBorder: string;
+  }
+> = {
+  emerald: {
+    label: 'Emerald',
+    primary: '#10b981',
+    bright: '#34d399',
+    softText: '#a7f3d0',
+    ink: '#022c22',
+    heroStart: '#065f46',
+    tintBg: 'rgba(16,185,129,0.16)',
+    tintBorder: 'rgba(52,211,153,0.35)',
+  },
+  sky: {
+    label: 'Sky',
+    primary: '#0ea5e9',
+    bright: '#38bdf8',
+    softText: '#bae6fd',
+    ink: '#082f49',
+    heroStart: '#0369a1',
+    tintBg: 'rgba(14,165,233,0.16)',
+    tintBorder: 'rgba(56,189,248,0.35)',
+  },
+  amber: {
+    label: 'Amber',
+    primary: '#f59e0b',
+    bright: '#fbbf24',
+    softText: '#fde68a',
+    ink: '#451a03',
+    heroStart: '#b45309',
+    tintBg: 'rgba(245,158,11,0.16)',
+    tintBorder: 'rgba(251,191,36,0.35)',
+  },
+  rose: {
+    label: 'Rose',
+    primary: '#f43f5e',
+    bright: '#fb7185',
+    softText: '#fecdd3',
+    ink: '#4c0519',
+    heroStart: '#be123c',
+    tintBg: 'rgba(244,63,94,0.16)',
+    tintBorder: 'rgba(251,113,133,0.35)',
+  },
 };
 
 const PRESET_CITIES: { label: string; lat: number; lng: number }[] = [
@@ -127,12 +223,23 @@ export default function App() {
   const todayKey = getLocalDateKey(now);
   const storageKey = `prayer-log-${todayKey}`;
 
-  // Settings state
-  const [appearance, setAppearance] = useState<AppearanceMode>(() => {
-    const saved = localStorage.getItem('prayer-appearance') as AppearanceMode | null;
-    return saved === 'midnight' ? 'midnight' : 'emerald';
+  // Appearance settings
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('prayer-theme') as ThemeMode | null;
+    return saved && THEMES[saved] ? saved : 'emerald';
+  });
+  const [accent, setAccent] = useState<AccentKey>(() => {
+    const saved = localStorage.getItem('prayer-accent') as AccentKey | null;
+    return saved && ACCENTS[saved] ? saved : 'emerald';
+  });
+  const [density, setDensity] = useState<DensityMode>(() => {
+    return localStorage.getItem('prayer-density') === 'compact' ? 'compact' : 'comfortable';
+  });
+  const [clockFormat, setClockFormat] = useState<ClockFormat>(() => {
+    return localStorage.getItem('prayer-clock-format') === '12h' ? '12h' : '24h';
   });
 
+  // Notification settings
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
     return localStorage.getItem('prayer-notifications') === 'true';
   });
@@ -153,7 +260,6 @@ export default function App() {
     const saved = Number(localStorage.getItem('prayer-circle-before-end-mins'));
     return Number.isFinite(saved) && saved > 0 ? saved : 15;
   });
-
   const [notificationStatus, setNotificationStatus] = useState<string>(() => {
     if (typeof Notification === 'undefined') return 'Not supported on this device';
     if (Notification.permission === 'granted') return 'Permission granted';
@@ -209,45 +315,48 @@ export default function App() {
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [circleHistory, setCircleHistory] = useState<CircleDayHistory[]>([]);
 
-  // Track sent notifications per day so we don't spam every second
   const notifiedRef = useRef<Set<string>>(new Set());
 
-  // Persist settings
+  // Persist appearance & settings
   useEffect(() => {
-    localStorage.setItem('prayer-appearance', appearance);
-  }, [appearance]);
-
+    localStorage.setItem('prayer-theme', theme);
+  }, [theme]);
+  useEffect(() => {
+    localStorage.setItem('prayer-accent', accent);
+  }, [accent]);
+  useEffect(() => {
+    localStorage.setItem('prayer-density', density);
+  }, [density]);
+  useEffect(() => {
+    localStorage.setItem('prayer-clock-format', clockFormat);
+  }, [clockFormat]);
   useEffect(() => {
     localStorage.setItem('prayer-notifications', String(notificationsEnabled));
   }, [notificationsEnabled]);
-
   useEffect(() => {
     localStorage.setItem('prayer-notify-start', String(notifyAtStart));
   }, [notifyAtStart]);
-
   useEffect(() => {
     localStorage.setItem('prayer-notify-self-before-end', String(notifySelfBeforeEnd));
   }, [notifySelfBeforeEnd]);
-
   useEffect(() => {
     localStorage.setItem('prayer-self-before-end-mins', String(selfBeforeEndMins));
   }, [selfBeforeEndMins]);
-
   useEffect(() => {
     localStorage.setItem('prayer-notify-circle-before-end', String(notifyCircleBeforeEnd));
   }, [notifyCircleBeforeEnd]);
-
   useEffect(() => {
     localStorage.setItem('prayer-circle-before-end-mins', String(circleBeforeEndMins));
   }, [circleBeforeEndMins]);
-
   useEffect(() => {
     localStorage.setItem('prayer-traveller-mode', String(travellerMode));
   }, [travellerMode]);
-
   useEffect(() => {
     localStorage.setItem('prayer-location', JSON.stringify(locationConfig));
   }, [locationConfig]);
+  useEffect(() => {
+    localStorage.setItem('prayer-method', method);
+  }, [method]);
 
   // Reset checkmarks automatically when midnight rolls over into a new day
   useEffect(() => {
@@ -258,10 +367,6 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(checked));
   }, [checked, storageKey]);
-
-  useEffect(() => {
-    localStorage.setItem('prayer-method', method);
-  }, [method]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -300,7 +405,7 @@ export default function App() {
     [times, tomorrowTimes]
   );
 
-  // Trigger prayer start, self-reminder before window ends, and circle-reminder before window ends
+  // Client-side notifications (prayer start, self reminder, circle reminder)
   useEffect(() => {
     if (!notificationsEnabled || typeof Notification === 'undefined') return;
     if (Notification.permission !== 'granted') return;
@@ -309,7 +414,7 @@ export default function App() {
       try {
         new Notification(title, { body, icon: '/icon-192.png' });
       } catch {
-        // ignore notification errors on restricted browsers
+        // ignore restricted browsers
       }
     };
 
@@ -319,7 +424,6 @@ export default function App() {
       const startDiffMs = now.getTime() - startTime.getTime();
       const remainingMs = endTime.getTime() - now.getTime();
 
-      // 1. At prayer start
       if (notifyAtStart && startDiffMs >= 0 && startDiffMs < 60_000) {
         const key = `${todayKey}-start-${p.key}`;
         if (!notifiedRef.current.has(key)) {
@@ -331,7 +435,6 @@ export default function App() {
         }
       }
 
-      // 2. Self reminder X minutes before prayer window ends
       if (notifySelfBeforeEnd && !checked[p.key] && selfBeforeEndMins > 0) {
         const thresholdMs = selfBeforeEndMins * 60_000;
         if (remainingMs > 0 && remainingMs <= thresholdMs) {
@@ -347,7 +450,6 @@ export default function App() {
         }
       }
 
-      // 3. Circle members reminder X minutes before prayer window ends
       if (notifyCircleBeforeEnd && circleBeforeEndMins > 0 && members.length > 0) {
         const thresholdMs = circleBeforeEndMins * 60_000;
         if (remainingMs > 0 && remainingMs <= thresholdMs) {
@@ -503,7 +605,6 @@ export default function App() {
     setCircleHistory(rows);
   };
 
-  // Sync today's logs from Supabase when signed in (or when day changes)
   useEffect(() => {
     if (!session?.user) {
       loadLocalHistory();
@@ -572,7 +673,11 @@ export default function App() {
   }, [times, now]);
 
   const formatTime = (date: Date) =>
-    date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    date.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: clockFormat === '12h',
+    });
 
   const formatDayLabel = (dateStr: string) => {
     if (dateStr === todayKey) return 'Today';
@@ -638,13 +743,11 @@ export default function App() {
       setSettingsNotice('Prayer notifications disabled.');
       return;
     }
-
     if (typeof Notification === 'undefined') {
       setNotificationStatus('Not supported on this device');
       setSettingsNotice('Notifications are not supported in this browser.');
       return;
     }
-
     if (Notification.permission === 'default') {
       const perm = await Notification.requestPermission();
       if (perm === 'granted') {
@@ -659,7 +762,6 @@ export default function App() {
       }
       return;
     }
-
     if (Notification.permission === 'granted') {
       setNotificationStatus('Permission granted');
       setNotificationsEnabled(true);
@@ -713,9 +815,7 @@ export default function App() {
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
-        options: {
-          data: { display_name: chosenName },
-        },
+        options: { data: { display_name: chosenName } },
       });
       if (error) {
         setAuthMessage(error.message);
@@ -807,10 +907,8 @@ export default function App() {
     );
   };
 
-  // Realtime updates for prayer_logs
   useEffect(() => {
     if (!session?.user) return;
-
     const channel = supabase
       .channel('prayer-logs-live')
       .on(
@@ -914,12 +1012,10 @@ export default function App() {
       setCircleMessage(`Remove failed: ${error.message}`);
       return;
     }
-
     if (!data || data.length === 0) {
       setCircleMessage('Could not remove member (check circle_members DELETE policy in Supabase).');
       return;
     }
-
     setCircleMessage('Member removed.');
     await loadCircleMembers(circleId);
   };
@@ -928,43 +1024,52 @@ export default function App() {
   const progressPct = (completedCount / 5) * 100;
   const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
 
-  const isMidnight = appearance === 'midnight';
-  const pageBackground = isMidnight
-    ? '#05070c'
-    : 'radial-gradient(circle at top, #132a2e 0%, #090d16 55%)';
-  const surfaceBg = isMidnight ? '#0b0f17' : 'rgba(15,23,42,0.92)';
-  const cardBg = isMidnight ? '#0e131d' : 'rgba(255,255,255,0.04)';
+  const activeTheme = THEMES[theme];
+  const activeAccent = ACCENTS[accent];
+  const isCompact = density === 'compact';
+
+  const touchBtnBase: React.CSSProperties = {
+    minHeight: '38px',
+    touchAction: 'manipulation',
+    WebkitTapHighlightColor: 'transparent',
+    cursor: 'pointer',
+  };
 
   const inputStyle: React.CSSProperties = {
     width: '100%',
     boxSizing: 'border-box',
-    background: '#0f172a',
+    background: 'rgba(2,6,23,0.75)',
     color: '#f8fafc',
-    border: '1px solid #334155',
-    borderRadius: '10px',
-    padding: '10px 12px',
-    fontSize: '14px',
+    border: `1px solid ${activeTheme.border}`,
+    borderRadius: '12px',
+    padding: '11px 13px',
+    fontSize: '15px',
+    minHeight: '44px',
   };
 
   const miniNumberStyle: React.CSSProperties = {
-    width: '62px',
-    background: '#0f172a',
+    width: '66px',
+    minHeight: '36px',
+    background: 'rgba(2,6,23,0.75)',
     color: '#f8fafc',
-    border: '1px solid #334155',
-    borderRadius: '8px',
+    border: `1px solid ${activeTheme.border}`,
+    borderRadius: '9px',
     padding: '4px 6px',
-    fontSize: '12px',
+    fontSize: '13px',
     textAlign: 'center',
   };
 
   return (
     <div
       style={{
-        minHeight: '100vh',
-        background: pageBackground,
+        minHeight: '100dvh',
+        background: activeTheme.bg,
         color: '#f8fafc',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-        padding: '24px 16px 40px',
+        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+        paddingTop: 'calc(14px + env(safe-area-inset-top))',
+        paddingBottom: 'calc(36px + env(safe-area-inset-bottom))',
+        paddingLeft: 'calc(14px + env(safe-area-inset-left))',
+        paddingRight: 'calc(14px + env(safe-area-inset-right))',
         display: 'flex',
         justifyContent: 'center',
       }}
@@ -972,31 +1077,58 @@ export default function App() {
       <div
         style={{
           width: '100%',
-          maxWidth: '420px',
+          maxWidth: '440px',
           display: 'flex',
           flexDirection: 'column',
-          gap: '16px',
+          gap: '14px',
         }}
       >
-        {/* Header */}
+        {/* Sticky Mobile Header */}
         <header
           style={{
+            position: 'sticky',
+            top: 'calc(env(safe-area-inset-top))',
+            zIndex: 20,
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             gap: '8px',
+            padding: '10px 12px',
+            borderRadius: '16px',
+            background: activeTheme.surface,
+            backdropFilter: 'blur(12px)',
+            border: `1px solid ${activeTheme.border}`,
           }}
         >
-          <div>
-            <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 700, letterSpacing: '-0.02em' }}>
+          <div style={{ minWidth: 0 }}>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: '19px',
+                fontWeight: 700,
+                letterSpacing: '-0.02em',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
               Prayer Circles
             </h1>
-            <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
+            <p
+              style={{
+                margin: '2px 0 0',
+                color: '#94a3b8',
+                fontSize: '11px',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
               {todayKey} · {locationConfig.label}
               {travellerMode ? ' · Traveller' : ''}
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
             <button
               type="button"
               onClick={() => {
@@ -1004,16 +1136,20 @@ export default function App() {
                 setShowSettingsPanel(false);
               }}
               style={{
-                background: showCirclesPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
-                color: showCirclesPanel ? '#022c22' : '#e2e8f0',
+                ...touchBtnBase,
+                background: showCirclesPanel ? activeAccent.primary : 'rgba(255,255,255,0.06)',
+                color: showCirclesPanel ? activeAccent.ink : '#e2e8f0',
                 border: showCirclesPanel
-                  ? '1px solid #10b981'
-                  : '1px solid rgba(255,255,255,0.16)',
-                borderRadius: '10px',
-                padding: '7px 10px',
+                  ? `1px solid ${activeAccent.primary}`
+                  : `1px solid ${activeTheme.border}`,
+                borderRadius: '11px',
+                padding: '0 11px',
                 fontSize: '12px',
                 fontWeight: 600,
-                cursor: 'pointer',
+                maxWidth: '118px',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
               }}
             >
               {selectedCircle ? selectedCircle.name : 'Circles'}
@@ -1025,16 +1161,16 @@ export default function App() {
                 setShowCirclesPanel(false);
               }}
               style={{
-                background: showSettingsPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
-                color: showSettingsPanel ? '#022c22' : '#e2e8f0',
+                ...touchBtnBase,
+                background: showSettingsPanel ? activeAccent.primary : 'rgba(255,255,255,0.06)',
+                color: showSettingsPanel ? activeAccent.ink : '#e2e8f0',
                 border: showSettingsPanel
-                  ? '1px solid #10b981'
-                  : '1px solid rgba(255,255,255,0.16)',
-                borderRadius: '10px',
-                padding: '7px 10px',
+                  ? `1px solid ${activeAccent.primary}`
+                  : `1px solid ${activeTheme.border}`,
+                borderRadius: '11px',
+                padding: '0 11px',
                 fontSize: '12px',
                 fontWeight: 600,
-                cursor: 'pointer',
               }}
             >
               Settings
@@ -1046,9 +1182,9 @@ export default function App() {
         {showSettingsPanel && (
           <div
             style={{
-              background: surfaceBg,
-              border: '1px solid rgba(52,211,153,0.25)',
-              borderRadius: '16px',
+              background: activeTheme.surface,
+              border: `1px solid ${activeAccent.tintBorder}`,
+              borderRadius: '18px',
               padding: '16px',
               display: 'flex',
               flexDirection: 'column',
@@ -1064,29 +1200,29 @@ export default function App() {
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 gap: '12px',
-                padding: '10px 12px',
+                padding: '12px',
                 borderRadius: '12px',
-                background: 'rgba(255,255,255,0.04)',
+                background: activeTheme.card,
               }}
             >
               <div>
                 <div style={{ fontSize: '13px', fontWeight: 600 }}>Traveller Mode</div>
                 <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                  Allow checking off future prayers before their time starts
+                  Check off upcoming prayers before their time starts
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setTravellerMode((prev) => !prev)}
                 style={{
-                  background: travellerMode ? '#10b981' : '#1e293b',
-                  color: travellerMode ? '#022c22' : '#cbd5e1',
-                  border: '1px solid rgba(255,255,255,0.15)',
+                  ...touchBtnBase,
+                  background: travellerMode ? activeAccent.primary : '#1e293b',
+                  color: travellerMode ? activeAccent.ink : '#cbd5e1',
+                  border: 'none',
                   borderRadius: '999px',
-                  padding: '6px 12px',
+                  padding: '0 14px',
                   fontSize: '12px',
                   fontWeight: 700,
-                  cursor: 'pointer',
                   flexShrink: 0,
                 }}
               >
@@ -1094,29 +1230,137 @@ export default function App() {
               </button>
             </div>
 
-            {/* Appearance */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '12px', color: '#94a3b8' }}>Appearance</span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                {(['emerald', 'midnight'] as AppearanceMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setAppearance(mode)}
-                    style={{
-                      padding: '8px',
-                      borderRadius: '10px',
-                      border: appearance === mode ? '1px solid #34d399' : '1px solid #334155',
-                      background: appearance === mode ? 'rgba(16,185,129,0.2)' : '#111827',
-                      color: '#f8fafc',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {mode === 'emerald' ? 'Emerald Dark' : 'Midnight OLED'}
-                  </button>
-                ))}
+            {/* Appearance Section */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                padding: '12px',
+                borderRadius: '12px',
+                background: activeTheme.card,
+              }}
+            >
+              <strong style={{ fontSize: '13px' }}>Appearance</strong>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Theme</span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                  {(Object.keys(THEMES) as ThemeMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setTheme(mode)}
+                      style={{
+                        ...touchBtnBase,
+                        padding: '8px',
+                        borderRadius: '10px',
+                        border:
+                          theme === mode
+                            ? `1px solid ${activeAccent.bright}`
+                            : `1px solid ${activeTheme.border}`,
+                        background: theme === mode ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                        color: '#f8fafc',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {THEMES[mode].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Accent color</span>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                  {(Object.keys(ACCENTS) as AccentKey[]).map((key) => {
+                    const item = ACCENTS[key];
+                    const selected = accent === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setAccent(key)}
+                        style={{
+                          ...touchBtnBase,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '5px',
+                          borderRadius: '10px',
+                          border: selected ? `1.5px solid ${item.bright}` : `1px solid ${activeTheme.border}`,
+                          background: selected ? 'rgba(255,255,255,0.08)' : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '10px',
+                            height: '10px',
+                            borderRadius: '50%',
+                            background: item.primary,
+                          }}
+                        />
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Row density</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                    {(['comfortable', 'compact'] as DensityMode[]).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setDensity(d)}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          borderRadius: '8px',
+                          border: density === d ? `1px solid ${activeAccent.bright}` : 'none',
+                          background: density === d ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {d === 'comfortable' ? 'Roomy' : 'Compact'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>Clock</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                    {(['24h', '12h'] as ClockFormat[]).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setClockFormat(fmt)}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          borderRadius: '8px',
+                          border: clockFormat === fmt ? `1px solid ${activeAccent.bright}` : 'none',
+                          background: clockFormat === fmt ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {fmt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1128,7 +1372,7 @@ export default function App() {
                 gap: '10px',
                 padding: '12px',
                 borderRadius: '12px',
-                background: 'rgba(255,255,255,0.04)',
+                background: activeTheme.card,
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
@@ -1140,14 +1384,14 @@ export default function App() {
                   type="button"
                   onClick={toggleNotifications}
                   style={{
-                    background: notificationsEnabled ? '#10b981' : '#1e293b',
-                    color: notificationsEnabled ? '#022c22' : '#cbd5e1',
-                    border: '1px solid rgba(255,255,255,0.15)',
+                    ...touchBtnBase,
+                    background: notificationsEnabled ? activeAccent.primary : '#1e293b',
+                    color: notificationsEnabled ? activeAccent.ink : '#cbd5e1',
+                    border: 'none',
                     borderRadius: '999px',
-                    padding: '6px 12px',
+                    padding: '0 14px',
                     fontSize: '12px',
                     fontWeight: 700,
-                    cursor: 'pointer',
                     flexShrink: 0,
                   }}
                 >
@@ -1162,48 +1406,46 @@ export default function App() {
                     flexDirection: 'column',
                     gap: '10px',
                     paddingTop: '8px',
-                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                    borderTop: `1px solid ${activeTheme.border}`,
                   }}
                 >
-                  {/* 1. At prayer start */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                     <span style={{ fontSize: '12px', color: '#e2e8f0' }}>When prayer starts</span>
                     <button
                       type="button"
                       onClick={() => setNotifyAtStart((prev) => !prev)}
                       style={{
-                        background: notifyAtStart ? '#10b981' : '#1e293b',
-                        color: notifyAtStart ? '#022c22' : '#cbd5e1',
+                        ...touchBtnBase,
+                        minHeight: '32px',
+                        background: notifyAtStart ? activeAccent.primary : '#1e293b',
+                        color: notifyAtStart ? activeAccent.ink : '#cbd5e1',
                         border: 'none',
                         borderRadius: '999px',
-                        padding: '4px 10px',
+                        padding: '0 11px',
                         fontSize: '11px',
                         fontWeight: 700,
-                        cursor: 'pointer',
                       }}
                     >
                       {notifyAtStart ? 'ON' : 'OFF'}
                     </button>
                   </div>
 
-                  {/* 2. Before prayer window ends (self) */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>
-                        Remind me before prayer ends
-                      </span>
+                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>Remind me before prayer ends</span>
                       <button
                         type="button"
                         onClick={() => setNotifySelfBeforeEnd((prev) => !prev)}
                         style={{
-                          background: notifySelfBeforeEnd ? '#10b981' : '#1e293b',
-                          color: notifySelfBeforeEnd ? '#022c22' : '#cbd5e1',
+                          ...touchBtnBase,
+                          minHeight: '32px',
+                          background: notifySelfBeforeEnd ? activeAccent.primary : '#1e293b',
+                          color: notifySelfBeforeEnd ? activeAccent.ink : '#cbd5e1',
                           border: 'none',
                           borderRadius: '999px',
-                          padding: '4px 10px',
+                          padding: '0 11px',
                           fontSize: '11px',
                           fontWeight: 700,
-                          cursor: 'pointer',
                         }}
                       >
                         {notifySelfBeforeEnd ? 'ON' : 'OFF'}
@@ -1225,24 +1467,22 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* 3. Before prayer window ends (circle members) */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>
-                        Remind if circle hasn't prayed
-                      </span>
+                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>Remind if circle hasn&apos;t prayed</span>
                       <button
                         type="button"
                         onClick={() => setNotifyCircleBeforeEnd((prev) => !prev)}
                         style={{
-                          background: notifyCircleBeforeEnd ? '#10b981' : '#1e293b',
-                          color: notifyCircleBeforeEnd ? '#022c22' : '#cbd5e1',
+                          ...touchBtnBase,
+                          minHeight: '32px',
+                          background: notifyCircleBeforeEnd ? activeAccent.primary : '#1e293b',
+                          color: notifyCircleBeforeEnd ? activeAccent.ink : '#cbd5e1',
                           border: 'none',
                           borderRadius: '999px',
-                          padding: '4px 10px',
+                          padding: '0 11px',
                           fontSize: '11px',
                           fontWeight: 700,
-                          cursor: 'pointer',
                         }}
                       >
                         {notifyCircleBeforeEnd ? 'ON' : 'OFF'}
@@ -1267,7 +1507,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Location: GPS or Custom */}
+            {/* Location */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontSize: '12px', color: '#94a3b8' }}>Location</span>
@@ -1275,14 +1515,15 @@ export default function App() {
                   type="button"
                   onClick={useMyLocation}
                   style={{
-                    background: 'rgba(52,211,153,0.14)',
-                    color: '#34d399',
-                    border: '1px solid rgba(52,211,153,0.35)',
-                    borderRadius: '8px',
-                    padding: '4px 10px',
+                    ...touchBtnBase,
+                    minHeight: '34px',
+                    background: activeAccent.tintBg,
+                    color: activeAccent.bright,
+                    border: `1px solid ${activeAccent.tintBorder}`,
+                    borderRadius: '9px',
+                    padding: '0 11px',
                     fontSize: '12px',
                     fontWeight: 600,
-                    cursor: 'pointer',
                   }}
                 >
                   Use GPS
@@ -1307,19 +1548,20 @@ export default function App() {
                       setSettingsNotice(`Location set to ${city.label}.`);
                     }}
                     style={{
-                      padding: '5px 9px',
+                      ...touchBtnBase,
+                      minHeight: '34px',
+                      padding: '0 11px',
                       borderRadius: '999px',
                       border:
                         locationConfig.label === city.label
-                          ? '1px solid #34d399'
-                          : '1px solid #334155',
+                          ? `1px solid ${activeAccent.bright}`
+                          : `1px solid ${activeTheme.border}`,
                       background:
                         locationConfig.label === city.label
-                          ? 'rgba(16,185,129,0.2)'
-                          : '#111827',
+                          ? activeAccent.tintBg
+                          : 'rgba(2,6,23,0.45)',
                       color: '#e2e8f0',
-                      fontSize: '11px',
-                      cursor: 'pointer',
+                      fontSize: '12px',
                     }}
                   >
                     {city.label}
@@ -1351,14 +1593,14 @@ export default function App() {
                 <button
                   type="submit"
                   style={{
-                    background: '#1e293b',
-                    color: '#34d399',
-                    border: '1px solid rgba(52,211,153,0.35)',
-                    borderRadius: '10px',
-                    padding: '8px',
-                    fontSize: '12px',
+                    ...touchBtnBase,
+                    background: activeAccent.tintBg,
+                    color: activeAccent.bright,
+                    border: `1px solid ${activeAccent.tintBorder}`,
+                    borderRadius: '11px',
+                    padding: '10px',
+                    fontSize: '13px',
                     fontWeight: 700,
-                    cursor: 'pointer',
                   }}
                 >
                   Save Location
@@ -1367,18 +1609,18 @@ export default function App() {
             </div>
 
             {settingsNotice && (
-              <p style={{ margin: 0, fontSize: '12px', color: '#6ee7b7' }}>{settingsNotice}</p>
+              <p style={{ margin: 0, fontSize: '12px', color: activeAccent.softText }}>{settingsNotice}</p>
             )}
           </div>
         )}
 
-        {/* Collapsible Circles Management Panel */}
+        {/* Circles Management Panel */}
         {showCirclesPanel && (
           <div
             style={{
-              background: surfaceBg,
-              border: '1px solid rgba(52,211,153,0.25)',
-              borderRadius: '16px',
+              background: activeTheme.surface,
+              border: `1px solid ${activeAccent.tintBorder}`,
+              borderRadius: '18px',
               padding: '16px',
               display: 'flex',
               flexDirection: 'column',
@@ -1418,13 +1660,13 @@ export default function App() {
                 <button
                   type="submit"
                   style={{
-                    background: '#10b981',
-                    color: '#022c22',
+                    ...touchBtnBase,
+                    background: activeAccent.primary,
+                    color: activeAccent.ink,
                     border: 'none',
-                    borderRadius: '10px',
-                    padding: '10px',
+                    borderRadius: '11px',
+                    padding: '11px',
                     fontWeight: 700,
-                    cursor: 'pointer',
                   }}
                 >
                   {authMode === 'signin' ? 'Sign in' : 'Sign up'}
@@ -1436,49 +1678,40 @@ export default function App() {
                     setAuthMessage('');
                   }}
                   style={{
+                    ...touchBtnBase,
                     background: 'transparent',
                     color: '#94a3b8',
                     border: 'none',
                     fontSize: '13px',
-                    cursor: 'pointer',
                   }}
                 >
-                  {authMode === 'signin'
-                    ? 'Need an account? Sign up'
-                    : 'Already have an account? Sign in'}
+                  {authMode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
                 </button>
-                {authMessage && (
-                  <p style={{ margin: 0, fontSize: '13px', color: '#6ee7b7' }}>{authMessage}</p>
-                )}
+                {authMessage && <p style={{ margin: 0, fontSize: '13px', color: activeAccent.softText }}>{authMessage}</p>}
               </form>
             ) : (
               <>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    fontSize: '12px',
-                    color: '#94a3b8',
-                  }}
-                >
-                  <span>{session.user.email}</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8' }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {session.user.email}
+                  </span>
                   <button
                     type="button"
                     onClick={() => supabase.auth.signOut()}
                     style={{
+                      ...touchBtnBase,
+                      minHeight: '32px',
                       background: 'transparent',
                       color: '#f87171',
                       border: 'none',
-                      cursor: 'pointer',
                       fontSize: '12px',
+                      flexShrink: 0,
                     }}
                   >
                     Sign out
                   </button>
                 </div>
 
-                {/* Create Circle */}
                 <form onSubmit={createCircle} style={{ display: 'flex', gap: '8px' }}>
                   <input
                     style={inputStyle}
@@ -1489,13 +1722,13 @@ export default function App() {
                   <button
                     type="submit"
                     style={{
-                      background: '#10b981',
-                      color: '#022c22',
+                      ...touchBtnBase,
+                      background: activeAccent.primary,
+                      color: activeAccent.ink,
                       border: 'none',
-                      borderRadius: '10px',
+                      borderRadius: '11px',
                       padding: '0 14px',
                       fontWeight: 700,
-                      cursor: 'pointer',
                       whiteSpace: 'nowrap',
                     }}
                   >
@@ -1503,7 +1736,6 @@ export default function App() {
                   </button>
                 </form>
 
-                {/* Join Circle */}
                 <form onSubmit={joinCircle} style={{ display: 'flex', gap: '8px' }}>
                   <input
                     style={inputStyle}
@@ -1514,13 +1746,13 @@ export default function App() {
                   <button
                     type="submit"
                     style={{
-                      background: '#1e293b',
-                      color: '#34d399',
-                      border: '1px solid rgba(52,211,153,0.35)',
-                      borderRadius: '10px',
+                      ...touchBtnBase,
+                      background: activeAccent.tintBg,
+                      color: activeAccent.bright,
+                      border: `1px solid ${activeAccent.tintBorder}`,
+                      borderRadius: '11px',
                       padding: '0 14px',
                       fontWeight: 700,
-                      cursor: 'pointer',
                       whiteSpace: 'nowrap',
                     }}
                   >
@@ -1528,11 +1760,8 @@ export default function App() {
                   </button>
                 </form>
 
-                {circleMessage && (
-                  <p style={{ margin: 0, fontSize: '12px', color: '#6ee7b7' }}>{circleMessage}</p>
-                )}
+                {circleMessage && <p style={{ margin: 0, fontSize: '12px', color: activeAccent.softText }}>{circleMessage}</p>}
 
-                {/* Circle Selector */}
                 {circles.length > 0 && (
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     {circles.map((c) => (
@@ -1541,17 +1770,18 @@ export default function App() {
                         type="button"
                         onClick={() => setSelectedCircleId(c.id)}
                         style={{
-                          padding: '5px 11px',
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          padding: '0 12px',
                           borderRadius: '999px',
                           border:
                             selectedCircleId === c.id
-                              ? '1px solid #34d399'
-                              : '1px solid #334155',
+                              ? `1px solid ${activeAccent.bright}`
+                              : `1px solid ${activeTheme.border}`,
                           background:
-                            selectedCircleId === c.id ? 'rgba(16,185,129,0.2)' : '#111827',
+                            selectedCircleId === c.id ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
                           color: '#f8fafc',
                           fontSize: '12px',
-                          cursor: 'pointer',
                         }}
                       >
                         {c.name}
@@ -1560,19 +1790,11 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Active Circle Members */}
                 {selectedCircle && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        fontSize: '12px',
-                      }}
-                    >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
                       <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
-                      <span style={{ color: '#34d399', fontFamily: 'monospace' }}>
+                      <span style={{ color: activeAccent.bright, fontFamily: 'monospace' }}>
                         Code: {selectedCircle.invite_code}
                       </span>
                     </div>
@@ -1585,40 +1807,35 @@ export default function App() {
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
-                            padding: '8px 10px',
-                            borderRadius: '10px',
-                            background: 'rgba(255,255,255,0.04)',
+                            padding: '9px 11px',
+                            borderRadius: '11px',
+                            background: activeTheme.card,
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                             <span
                               style={{
-                                width: '24px',
-                                height: '24px',
+                                width: '26px',
+                                height: '26px',
                                 borderRadius: '50%',
-                                background: '#10b981',
-                                color: '#022c22',
+                                background: activeAccent.primary,
+                                color: activeAccent.ink,
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 fontSize: '12px',
                                 fontWeight: 700,
+                                flexShrink: 0,
                               }}
                             >
                               {getInitial(m.display_name)}
                             </span>
-                            <span style={{ fontSize: '13px', fontWeight: 600 }}>
+                            <span style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {m.display_name}
                             </span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span
-                              style={{
-                                fontSize: '12px',
-                                color: '#a7f3d0',
-                                fontVariantNumeric: 'tabular-nums',
-                              }}
-                            >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                            <span style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
                               {count}/5
                             </span>
                             {selectedCircle.created_by === session?.user?.id &&
@@ -1629,19 +1846,18 @@ export default function App() {
                                   aria-label={`Remove ${m.display_name}`}
                                   title="Remove member"
                                   style={{
-                                    background: 'rgba(248,113,113,0.12)',
+                                    ...touchBtnBase,
+                                    background: 'rgba(248,113,113,0.14)',
                                     color: '#f87171',
-                                    border: '1px solid rgba(248,113,113,0.3)',
-                                    borderRadius: '8px',
-                                    cursor: 'pointer',
-                                    fontSize: '16px',
+                                    border: '1px solid rgba(248,113,113,0.35)',
+                                    borderRadius: '9px',
+                                    fontSize: '17px',
                                     lineHeight: 1,
-                                    minWidth: '30px',
-                                    minHeight: '30px',
+                                    minWidth: '36px',
+                                    minHeight: '36px',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    touchAction: 'manipulation',
                                   }}
                                 >
                                   ×
@@ -1658,15 +1874,16 @@ export default function App() {
           </div>
         )}
 
-        {/* Main Tab Bar (Today & History) */}
+        {/* Main Tab Bar */}
         <div
           style={{
             display: 'grid',
             gridTemplateColumns: '1fr 1fr',
             gap: '6px',
-            background: 'rgba(255,255,255,0.05)',
+            background: activeTheme.card,
+            border: `1px solid ${activeTheme.border}`,
             padding: '4px',
-            borderRadius: '12px',
+            borderRadius: '14px',
           }}
         >
           {(['today', 'history'] as TabKey[]).map((key) => (
@@ -1675,14 +1892,13 @@ export default function App() {
               type="button"
               onClick={() => setTab(key)}
               style={{
-                padding: '8px',
-                borderRadius: '9px',
+                ...touchBtnBase,
+                borderRadius: '10px',
                 border: 'none',
-                background: tab === key ? '#10b981' : 'transparent',
-                color: tab === key ? '#022c22' : '#cbd5e1',
-                fontWeight: 600,
+                background: tab === key ? activeAccent.primary : 'transparent',
+                color: tab === key ? activeAccent.ink : '#cbd5e1',
+                fontWeight: 700,
                 fontSize: '14px',
-                cursor: 'pointer',
               }}
             >
               {key === 'today' ? 'Today' : 'History'}
@@ -1692,84 +1908,48 @@ export default function App() {
 
         {tab === 'today' ? (
           <>
-            {/* Next Prayer Hero Card */}
+            {/* Hero Card */}
             <div
               style={{
-                background: isMidnight
-                  ? 'linear-gradient(135deg, #09261e 0%, #0b0f17 100%)'
-                  : 'linear-gradient(135deg, #065f46 0%, #0f172a 100%)',
-                border: '1px solid rgba(52,211,153,0.25)',
-                borderRadius: '20px',
-                padding: '20px',
-                boxShadow: '0 12px 30px rgba(0,0,0,0.35)',
+                background: `linear-gradient(135deg, ${activeAccent.heroStart} 0%, ${activeTheme.heroEnd} 100%)`,
+                border: `1px solid ${activeAccent.tintBorder}`,
+                borderRadius: '22px',
+                padding: isCompact ? '16px' : '20px',
+                boxShadow: '0 14px 32px rgba(0,0,0,0.35)',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
                 <div>
-                  <div
-                    style={{
-                      fontSize: '12px',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.08em',
-                      color: '#a7f3d0',
-                    }}
-                  >
+                  <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', color: activeAccent.softText }}>
                     {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
                   </div>
-                  <div style={{ fontSize: '30px', fontWeight: 700, marginTop: '4px' }}>
+                  <div style={{ fontSize: isCompact ? '26px' : '30px', fontWeight: 700, marginTop: '3px' }}>
                     {nextPrayerInfo ? nextPrayerInfo.label : 'Done'}
                   </div>
                 </div>
                 {nextPrayerInfo && (
                   <div style={{ textAlign: 'right' }}>
-                    <div
-                      style={{
-                        fontSize: '22px',
-                        fontWeight: 700,
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
+                    <div style={{ fontSize: '21px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
                       {formatTime(nextPrayerInfo.time)}
                     </div>
-                    <div
-                      style={{
-                        fontSize: '13px',
-                        color: '#6ee7b7',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
+                    <div style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
                       in {nextPrayerInfo.countdown}
                     </div>
                   </div>
                 )}
               </div>
 
-              <div style={{ marginTop: '18px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: '12px',
-                    color: '#cbd5e1',
-                    marginBottom: '6px',
-                  }}
-                >
+              <div style={{ marginTop: isCompact ? '14px' : '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#e2e8f0', marginBottom: '6px' }}>
                   <span>Daily Progress</span>
                   <span>{completedCount} / 5 completed</span>
                 </div>
-                <div
-                  style={{
-                    height: '8px',
-                    borderRadius: '999px',
-                    background: 'rgba(255,255,255,0.1)',
-                    overflow: 'hidden',
-                  }}
-                >
+                <div style={{ height: '8px', borderRadius: '999px', background: 'rgba(255,255,255,0.14)', overflow: 'hidden' }}>
                   <div
                     style={{
                       width: `${progressPct}%`,
                       height: '100%',
-                      background: '#34d399',
+                      background: activeAccent.bright,
                       borderRadius: '999px',
                       transition: 'width 0.25s ease',
                     }}
@@ -1779,26 +1959,19 @@ export default function App() {
             </div>
 
             {/* Method Selector */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                fontSize: '12px',
-                color: '#94a3b8',
-              }}
-            >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#94a3b8' }}>
               <span>Calculation method</span>
               <select
                 value={method}
                 onChange={(e) => setMethod(e.target.value as MethodKey)}
                 style={{
-                  background: '#111827',
+                  background: activeTheme.surface,
                   color: '#f8fafc',
-                  border: '1px solid #334155',
-                  borderRadius: '8px',
-                  padding: '5px 8px',
+                  border: `1px solid ${activeTheme.border}`,
+                  borderRadius: '10px',
+                  padding: '7px 10px',
                   fontSize: '12px',
+                  minHeight: '36px',
                 }}
               >
                 {Object.entries(METHODS).map(([key, item]) => (
@@ -1813,8 +1986,8 @@ export default function App() {
               <p style={{ margin: 0, fontSize: '12px', color: '#fbbf24' }}>{settingsNotice}</p>
             )}
 
-            {/* Prayer List with Future Lock & Circle Member Initial Badges */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {/* Prayer List */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '7px' : '10px' }}>
               {PRAYERS.map(({ key, label, arabic }) => {
                 const isDone = checked[key];
                 const prayerTime = times[key];
@@ -1829,79 +2002,62 @@ export default function App() {
                     onClick={() => togglePrayer(key)}
                     aria-disabled={isLocked}
                     style={{
+                      ...touchBtnBase,
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      padding: '15px 16px',
-                      borderRadius: '14px',
+                      gap: '10px',
+                      padding: isCompact ? '11px 14px' : '15px 16px',
+                      borderRadius: '15px',
                       border: isDone
-                        ? '1px solid #10b981'
+                        ? `1px solid ${activeAccent.primary}`
                         : isNext
-                        ? '1px solid #34d399'
-                        : '1px solid rgba(255,255,255,0.08)',
+                        ? `1px solid ${activeAccent.bright}`
+                        : `1px solid ${activeTheme.border}`,
                       background: isDone
-                        ? 'rgba(16,185,129,0.16)'
+                        ? activeAccent.tintBg
                         : isNext
-                        ? 'rgba(52,211,153,0.08)'
-                        : cardBg,
+                        ? 'rgba(255,255,255,0.06)'
+                        : activeTheme.card,
                       color: '#f8fafc',
                       cursor: isLocked ? 'not-allowed' : 'pointer',
                       opacity: isLocked ? 0.62 : 1,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
                       <span
                         style={{
-                          width: '22px',
-                          height: '22px',
+                          width: '24px',
+                          height: '24px',
                           borderRadius: '50%',
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontSize: '12px',
                           fontWeight: 700,
-                          background: isDone ? '#10b981' : 'transparent',
-                          border: isDone ? '1px solid #10b981' : '1px solid #64748b',
-                          color: isDone ? '#022c22' : 'transparent',
+                          background: isDone ? activeAccent.primary : 'transparent',
+                          border: isDone ? `1px solid ${activeAccent.primary}` : '1px solid #64748b',
+                          color: isDone ? activeAccent.ink : 'transparent',
                           flexShrink: 0,
                         }}
                       >
                         ✓
                       </span>
-                      <div style={{ textAlign: 'left' }}>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            flexWrap: 'wrap',
-                          }}
-                        >
+                      <div style={{ textAlign: 'left', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '15px', fontWeight: 600 }}>{label}</span>
                           {isNext && !isDone && (
-                            <span
-                              style={{
-                                fontSize: '10px',
-                                color: '#34d399',
-                                textTransform: 'uppercase',
-                              }}
-                            >
+                            <span style={{ fontSize: '10px', color: activeAccent.bright, textTransform: 'uppercase' }}>
                               Next
                             </span>
                           )}
                           {isLocked && (
-                            <span
-                              style={{
-                                fontSize: '10px',
-                                color: '#94a3b8',
-                                textTransform: 'uppercase',
-                              }}
-                            >
+                            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase' }}>
                               Upcoming
                             </span>
                           )}
                           {members.length > 0 && (
-                            <div style={{ display: 'inline-flex', gap: '3px', marginLeft: '4px' }}>
+                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
                                 const prayerPassed = prayerTime.getTime() < now.getTime();
@@ -1914,8 +2070,8 @@ export default function App() {
                                       memberDone ? 'Prayed' : isMissed ? 'Missed' : 'Not yet'
                                     }`}
                                     style={{
-                                      width: '18px',
-                                      height: '18px',
+                                      width: '19px',
+                                      height: '19px',
                                       borderRadius: '50%',
                                       fontSize: '10px',
                                       fontWeight: 700,
@@ -1923,17 +2079,17 @@ export default function App() {
                                       alignItems: 'center',
                                       justifyContent: 'center',
                                       background: memberDone
-                                        ? '#10b981'
+                                        ? activeAccent.primary
                                         : isMissed
                                         ? 'rgba(239,68,68,0.25)'
-                                        : 'rgba(51,65,85,0.7)',
+                                        : 'rgba(51,65,85,0.75)',
                                       color: memberDone
-                                        ? '#022c22'
+                                        ? activeAccent.ink
                                         : isMissed
                                         ? '#fca5a5'
                                         : '#94a3b8',
                                       border: memberDone
-                                        ? '1px solid #34d399'
+                                        ? `1px solid ${activeAccent.bright}`
                                         : isMissed
                                         ? '1px solid #ef4444'
                                         : '1px solid rgba(148,163,184,0.25)',
@@ -1946,17 +2102,18 @@ export default function App() {
                             </div>
                           )}
                         </div>
-                        <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                        <div style={{ fontSize: '11px', color: '#94a3b8' }}>
                           {arabic} · ends {formatTime(prayerEndTimes[key])}
                         </div>
                       </div>
                     </div>
                     <span
                       style={{
-                        fontSize: '15px',
+                        fontSize: '14px',
                         fontWeight: 600,
-                        color: isDone ? '#a7f3d0' : '#e2e8f0',
+                        color: isDone ? activeAccent.softText : '#e2e8f0',
                         fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0,
                       }}
                     >
                       {formatTime(prayerTime)}
@@ -1969,24 +2126,23 @@ export default function App() {
         ) : (
           <div
             style={{
-              background: cardBg,
-              border: '1px solid rgba(255,255,255,0.08)',
-              borderRadius: '16px',
+              background: activeTheme.card,
+              border: `1px solid ${activeTheme.border}`,
+              borderRadius: '18px',
               padding: '16px',
               display: 'flex',
               flexDirection: 'column',
               gap: '12px',
             }}
           >
-            {/* Me / Circle Scope Toggle */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>History</strong>
               <div
                 style={{
                   display: 'inline-flex',
-                  background: 'rgba(255,255,255,0.06)',
+                  background: 'rgba(2,6,23,0.45)',
                   padding: '3px',
-                  borderRadius: '9px',
+                  borderRadius: '10px',
                   gap: '3px',
                 }}
               >
@@ -1996,14 +2152,15 @@ export default function App() {
                     type="button"
                     onClick={() => setHistoryScope(scope)}
                     style={{
-                      padding: '4px 10px',
-                      borderRadius: '7px',
+                      ...touchBtnBase,
+                      minHeight: '32px',
+                      padding: '0 12px',
+                      borderRadius: '8px',
                       border: 'none',
                       fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      background: historyScope === scope ? '#10b981' : 'transparent',
-                      color: historyScope === scope ? '#022c22' : '#cbd5e1',
+                      fontWeight: 700,
+                      background: historyScope === scope ? activeAccent.primary : 'transparent',
+                      color: historyScope === scope ? activeAccent.ink : '#cbd5e1',
                     }}
                   >
                     {scope === 'me' ? 'Me' : 'Circle'}
@@ -2013,95 +2170,74 @@ export default function App() {
             </div>
 
             {historyScope === 'me' ? (
-              <>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr repeat(5, 22px) 34px',
-                    gap: '6px',
-                    alignItems: 'center',
-                    fontSize: '11px',
-                    color: '#94a3b8',
-                    padding: '0 8px',
-                    textAlign: 'center',
-                  }}
-                >
-                  <span style={{ textAlign: 'left' }}>Date</span>
-                  {PRAYERS.map((p) => (
-                    <span key={p.key} title={p.label}>
-                      {p.label[0]}
-                    </span>
-                  ))}
-                  <span style={{ textAlign: 'right' }}>Total</span>
-                </div>
-
-                {history.length === 0 ? (
-                  <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
-                    No saved days yet. Check off prayers on the Today tab and they will appear here.
-                  </p>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {history.map((day) => {
-                      const count = Object.values(day.completed).filter(Boolean).length;
-                      return (
-                        <div
-                          key={day.date}
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1fr repeat(5, 22px) 34px',
-                            gap: '6px',
-                            alignItems: 'center',
-                            padding: '10px 8px',
-                            borderRadius: '10px',
-                            background:
-                              day.date === todayKey
-                                ? 'rgba(16,185,129,0.12)'
-                                : 'rgba(15,23,42,0.8)',
-                            border:
-                              day.date === todayKey
-                                ? '1px solid rgba(52,211,153,0.35)'
-                                : '1px solid transparent',
-                          }}
-                        >
-                          <div>
-                            <div style={{ fontSize: '13px', fontWeight: 600 }}>
-                              {formatDayLabel(day.date)}
-                            </div>
-                            <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
+              history.length === 0 ? (
+                <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
+                  No saved days yet. Check off prayers on the Today tab and they will appear here.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {history.map((day) => {
+                    const count = Object.values(day.completed).filter(Boolean).length;
+                    return (
+                      <div
+                        key={day.date}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '10px 12px',
+                          borderRadius: '12px',
+                          background:
+                            day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          border:
+                            day.date === todayKey
+                              ? `1px solid ${activeAccent.tintBorder}`
+                              : '1px solid transparent',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                            {formatDayLabel(day.date)}
                           </div>
-                          {PRAYERS.map(({ key, label }) => (
-                            <span
-                              key={key}
-                              title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
-                              style={{
-                                width: '14px',
-                                height: '14px',
-                                borderRadius: '50%',
-                                margin: '0 auto',
-                                background: day.completed[key] ? '#10b981' : '#334155',
-                              }}
-                            />
-                          ))}
+                          <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                          <div style={{ display: 'flex', gap: '4px' }}>
+                            {PRAYERS.map(({ key, label }) => (
+                              <span
+                                key={key}
+                                title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
+                                style={{
+                                  width: '12px',
+                                  height: '12px',
+                                  borderRadius: '50%',
+                                  background: day.completed[key] ? activeAccent.primary : '#334155',
+                                }}
+                              />
+                            ))}
+                          </div>
                           <span
                             style={{
                               fontSize: '13px',
-                              color: count === 5 ? '#34d399' : '#a7f3d0',
-                              fontWeight: 600,
-                              textAlign: 'right',
+                              color: count === 5 ? activeAccent.bright : activeAccent.softText,
+                              fontWeight: 700,
                               fontVariantNumeric: 'tabular-nums',
+                              minWidth: '28px',
+                              textAlign: 'right',
                             }}
                           >
                             {count}/5
                           </span>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
             ) : !selectedCircle ? (
               <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
-                Tap <strong>Circles</strong> in the top-right to sign in and join a circle first.
+                Tap <strong>Circles</strong> in the top bar to sign in and join a circle first.
               </p>
             ) : circleHistory.length === 0 ? (
               <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
@@ -2110,33 +2246,26 @@ export default function App() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                  Showing history for{' '}
-                  <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
+                  Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
                 </div>
                 {circleHistory.map((day) => (
                   <div
                     key={day.date}
                     style={{
-                      padding: '10px',
-                      borderRadius: '12px',
+                      padding: '11px 12px',
+                      borderRadius: '13px',
                       background:
-                        day.date === todayKey ? 'rgba(16,185,129,0.12)' : 'rgba(15,23,42,0.8)',
+                        day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
                       border:
                         day.date === todayKey
-                          ? '1px solid rgba(52,211,153,0.35)'
+                          ? `1px solid ${activeAccent.tintBorder}`
                           : '1px solid transparent',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '8px',
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
                       <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
                     </div>
@@ -2148,29 +2277,33 @@ export default function App() {
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
+                            gap: '8px',
                             fontSize: '12px',
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
                             <span
                               style={{
-                                width: '20px',
-                                height: '20px',
+                                width: '21px',
+                                height: '21px',
                                 borderRadius: '50%',
-                                background: m.count === 5 ? '#10b981' : '#334155',
-                                color: m.count === 5 ? '#022c22' : '#e2e8f0',
+                                background: m.count === 5 ? activeAccent.primary : '#334155',
+                                color: m.count === 5 ? activeAccent.ink : '#e2e8f0',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 fontSize: '10px',
                                 fontWeight: 700,
+                                flexShrink: 0,
                               }}
                             >
                               {getInitial(m.display_name)}
                             </span>
-                            <span>{m.display_name}</span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {m.display_name}
+                            </span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                             <div style={{ display: 'flex', gap: '3px' }}>
                               {PRAYERS.map(({ key }) => (
                                 <span
@@ -2179,14 +2312,12 @@ export default function App() {
                                     width: '8px',
                                     height: '8px',
                                     borderRadius: '50%',
-                                    background: m.completed[key] ? '#10b981' : '#334155',
+                                    background: m.completed[key] ? activeAccent.primary : '#334155',
                                   }}
                                 />
                               ))}
                             </div>
-                            <span
-                              style={{ color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}
-                            >
+                            <span style={{ color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
                               {m.count}/5
                             </span>
                           </div>
