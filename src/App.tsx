@@ -859,25 +859,36 @@ export default function App() {
   }, [storageKey, todayKey]);
 
   useEffect(() => {
-    if (!session?.user) return;
     let cancelled = false;
+    const base = (() => {
+      try {
+        const saved = localStorage.getItem(storageKey);
+        return saved ? parseStatusMap(JSON.parse(saved)) : emptyStatuses();
+      } catch {
+        return emptyStatuses();
+      }
+    })();
+    setChecked(base);
+
+    if (!session?.user) return;
     (async function fetchActiveDayLogs() {
       const { data } = await supabase
         .from('prayer_logs')
         .select('prayer_name, status')
         .eq('user_id', session.user.id)
         .eq('prayer_date', activeDateKey);
-      if (cancelled || !data || data.length === 0) return;
-      setChecked((prev) => {
-        const next = { ...prev };
-        for (const row of data) {
-          if (row.prayer_name && row.status) next[row.prayer_name as PrayerKey] = row.status as PrayerStatus;
+      if (cancelled) return;
+      const next = emptyStatuses();
+      for (const row of data ?? []) {
+        if (row.prayer_name && row.status) {
+          next[row.prayer_name as PrayerKey] = row.status as PrayerStatus;
         }
-        return next;
-      });
+      }
+      setChecked(next);
+      localStorage.setItem(storageKey, JSON.stringify(next));
     })();
     return () => { cancelled = true; };
-  }, [activeDateKey, session?.user?.id]);
+  }, [activeDateKey, storageKey, session?.user?.id]);
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(checked));
@@ -1423,7 +1434,14 @@ export default function App() {
       }
     }
 
-    if (!map.has(todayKey)) map.set(todayKey, { ...checked });
+    if (!map.has(todayKey)) {
+      try {
+        const rawToday = localStorage.getItem(`prayer-log-${todayKey}`);
+        if (rawToday) map.set(todayKey, parseStatusMap(JSON.parse(rawToday)));
+      } catch {
+        // ignore malformed entry
+      }
+    }
 
     const rows: DayHistory[] = Array.from(map.entries())
       .map(([date, completed]) => ({ date, completed }))
@@ -2242,7 +2260,7 @@ export default function App() {
                   textOverflow: 'ellipsis',
                 }}
               >
-                {isViewingYesterday ? `Yesterday (${activeDateKey})` : todayKey} · {locationConfig.label}
+                {isViewingYesterday ? `Yesterday · ${activeDateKey.slice(5)}` : todayKey} · {locationConfig.label}
                 {travellerMode ? '· Traveller' : ''}
                 {menstrualMode ? '· Cycle' : ''}
               </p>
@@ -4061,7 +4079,7 @@ export default function App() {
                 bottom: 'calc(100% + 10px)',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                padding: '8px 12px',
+                padding: '6px 12px',
                 borderRadius: '12px',
                 background: '#0f172a',
                 border: '1px solid rgba(255,255,255,0.22)',
@@ -4081,7 +4099,7 @@ export default function App() {
                 }}
                 style={{ background: 'transparent', border: 0, color: '#e2e8f0', fontSize: '12px', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
               >
-                {isViewingYesterday ? `Back to Today (${todayKey})` : `Yesterday (${yesterdayKey})`}
+                {isViewingYesterday ? 'Back to Today' : `Yesterday · ${yesterdayKey.slice(5)}`}
               </button>
             </div>
           )}
