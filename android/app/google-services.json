@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "45151119767",
+    "project_id": "prayercircles-f0735",
+    "storage_bucket": "prayercircles-f0735.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:45151119767:android:486617d8ca57a20ea0fcd2",
+        "android_client_info": {
+          "package_name": "com.prayercircles.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCVcQEiWFwd04DtiTPpcFTltEgyWIZcAxY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
