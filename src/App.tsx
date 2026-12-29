@@ -72,9 +72,9 @@ const THEMES: Record<
     label: 'Emerald Dark',
     bg: 'radial-gradient(circle at top, #132a2e 0%, #090d16 58%)',
     heroEnd: '#0f172a',
-    surface: 'rgba(15,23,42,0.95)',
-    card: 'rgba(255,255,255,0.045)',
-    border: 'rgba(255,255,255,0.09)',
+    surface: 'rgba(15,23,42,0.97)',
+    card: 'rgba(255,255,255,0.05)',
+    border: 'rgba(255,255,255,0.1)',
   },
   midnight: {
     label: 'Midnight OLED',
@@ -82,23 +82,23 @@ const THEMES: Record<
     heroEnd: '#080c14',
     surface: '#0a0e17',
     card: '#0e1420',
-    border: 'rgba(255,255,255,0.07)',
+    border: 'rgba(255,255,255,0.08)',
   },
   slate: {
     label: 'Slate Dusk',
     bg: 'radial-gradient(circle at top, #1e293b 0%, #0b1120 62%)',
     heroEnd: '#0f172a',
-    surface: 'rgba(15,23,42,0.96)',
-    card: 'rgba(30,41,59,0.45)',
-    border: 'rgba(148,163,184,0.16)',
+    surface: 'rgba(15,23,42,0.97)',
+    card: 'rgba(30,41,59,0.5)',
+    border: 'rgba(148,163,184,0.18)',
   },
   sandstone: {
     label: 'Sandstone',
     bg: 'radial-gradient(circle at top, #2c2119 0%, #100c0a 60%)',
     heroEnd: '#1c1512',
-    surface: 'rgba(28,21,18,0.96)',
-    card: 'rgba(255,247,237,0.045)',
-    border: 'rgba(253,186,116,0.14)',
+    surface: 'rgba(28,21,18,0.97)',
+    card: 'rgba(255,247,237,0.05)',
+    border: 'rgba(253,186,116,0.16)',
   },
 };
 
@@ -236,6 +236,26 @@ function getPrayerEndTimesForSchedule(
   };
 }
 
+async function compressAvatarToBlob(file: File, maxSize = 256): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return file;
+
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+
+  return await new Promise<Blob>((resolve) => {
+    canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', 0.85);
+  });
+}
+
 function Avatar({
   name,
   src,
@@ -300,12 +320,20 @@ const DEFAULT_LOCATION: SavedLocation = {
 export default function App() {
   const [tab, setTab] = useState<TabKey>('today');
   const [historyScope, setHistoryScope] = useState<HistoryScope>('me');
-  const [showCirclesPanel, setShowCirclesPanel] = useState(false);
-  const [showSettingsPanel, setShowSettingsPanel] = useState(false);
+  const [showCirclesSheet, setShowCirclesSheet] = useState(false);
+  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
 
   const [now, setNow] = useState(() => new Date());
   const todayKey = getLocalDateKey(now);
   const storageKey = `prayer-log-${todayKey}`;
+
+  const [toast, setToast] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 3200);
+  };
 
   // Profile picture
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => {
@@ -410,6 +438,16 @@ export default function App() {
 
   const notifiedRef = useRef<Set<string>>(new Set());
 
+  const isStandaloneIosHint = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const ua = window.navigator.userAgent;
+    const isIos = /iPad|iPhone|iPod/.test(ua);
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+    return isIos && !standalone;
+  }, []);
+
   // Persist appearance & settings
   useEffect(() => {
     localStorage.setItem('prayer-theme', theme);
@@ -504,8 +542,20 @@ export default function App() {
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        setNow(new Date());
+        if (selectedCircleId) loadCircleMembers(selectedCircleId);
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
+  }, [selectedCircleId]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -672,31 +722,35 @@ export default function App() {
 
     if (!file.type.startsWith('image/')) {
       setSettingsNotice('Please choose an image file.');
-      return;
-    }
-
-    if (!session?.user) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        setAvatarUrl(dataUrl);
-        localStorage.setItem('prayer-avatar-url', dataUrl);
-        setSettingsNotice('Profile picture saved locally. Sign in to sync with your circle.');
-      };
-      reader.readAsDataURL(file);
+      showToast('Please choose an image file.');
       return;
     }
 
     setUploadingAvatar(true);
     try {
-      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const path = `${session.user.id}/avatar.${ext || 'jpg'}`;
+      const compressed = await compressAvatarToBlob(file, 256);
+
+      if (!session?.user) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          setAvatarUrl(dataUrl);
+          localStorage.setItem('prayer-avatar-url', dataUrl);
+          setSettingsNotice('Profile picture saved locally. Sign in to sync with your circle.');
+          showToast('Saved locally. Sign in to sync.');
+        };
+        reader.readAsDataURL(compressed);
+        return;
+      }
+
+      const path = `${session.user.id}/avatar.jpg`;
       const { error: uploadErr } = await supabase.storage
         .from('avatars')
-        .upload(path, file, { upsert: true, contentType: file.type });
+        .upload(path, compressed, { upsert: true, contentType: 'image/jpeg' });
 
       if (uploadErr) {
         setSettingsNotice(`Upload failed: ${uploadErr.message}`);
+        showToast(`Upload failed: ${uploadErr.message}`);
         return;
       }
 
@@ -712,12 +766,14 @@ export default function App() {
 
       if (profErr) {
         setSettingsNotice(`Profile update failed: ${profErr.message}`);
+        showToast(`Profile update failed: ${profErr.message}`);
         return;
       }
 
       setAvatarUrl(nextUrl);
       localStorage.setItem('prayer-avatar-url', nextUrl);
       setSettingsNotice('Profile picture updated!');
+      showToast('Profile picture updated!');
       if (selectedCircleId) {
         await loadCircleMembers(selectedCircleId);
       }
@@ -741,6 +797,7 @@ export default function App() {
       }
     }
     setSettingsNotice('Profile picture removed.');
+    showToast('Profile picture removed.');
   };
 
   const loadLocalHistory = () => {
@@ -988,6 +1045,7 @@ export default function App() {
   const useMyLocation = () => {
     if (!navigator.geolocation) {
       setSettingsNotice('Geolocation is not supported on this device.');
+      showToast('Geolocation not supported.');
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -1003,10 +1061,12 @@ export default function App() {
         setCustomLat(next.lat.toFixed(4));
         setCustomLng(next.lng.toFixed(4));
         setSettingsNotice('Updated to GPS location.');
+        showToast('Updated to GPS location.');
       },
       () => {
         setLocationConfig((prev) => ({ ...prev, label: 'Location denied' }));
         setSettingsNotice('GPS permission denied. You can choose a location below.');
+        showToast('GPS permission denied.');
       }
     );
   };
@@ -1024,6 +1084,7 @@ export default function App() {
       lngNum > 180
     ) {
       setSettingsNotice('Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+      showToast('Enter valid latitude and longitude.');
       return;
     }
     const label = customCityLabel.trim() || `${latNum.toFixed(2)}, ${lngNum.toFixed(2)}`;
@@ -1034,17 +1095,20 @@ export default function App() {
       lng: lngNum,
     });
     setSettingsNotice(`Location set to ${label}.`);
+    showToast(`Location set to ${label}.`);
   };
 
   const toggleNotifications = async () => {
     if (notificationsEnabled) {
       setNotificationsEnabled(false);
       setSettingsNotice('Prayer notifications disabled.');
+      showToast('Notifications disabled.');
       return;
     }
     if (typeof Notification === 'undefined') {
       setNotificationStatus('Not supported on this device');
       setSettingsNotice('Notifications are not supported in this browser.');
+      showToast('Notifications unsupported here.');
       return;
     }
     if (Notification.permission === 'default') {
@@ -1053,11 +1117,13 @@ export default function App() {
         setNotificationStatus('Permission granted');
         setNotificationsEnabled(true);
         setSettingsNotice('Prayer notifications enabled.');
+        showToast('Notifications enabled.');
       } else {
         setNotificationStatus(
           perm === 'denied' ? 'Blocked in browser settings' : 'Permission not granted'
         );
         setSettingsNotice('Notification permission was not granted.');
+        showToast('Notification permission not granted.');
       }
       return;
     }
@@ -1065,18 +1131,20 @@ export default function App() {
       setNotificationStatus('Permission granted');
       setNotificationsEnabled(true);
       setSettingsNotice('Prayer notifications enabled.');
+      showToast('Notifications enabled.');
     } else {
       setNotificationStatus('Blocked in browser settings');
       setSettingsNotice('Enable notifications for this site in your browser/OS settings first.');
+      showToast('Notifications blocked in browser settings.');
     }
   };
 
   const togglePrayer = async (key: PrayerKey) => {
     const isFuture = times[key].getTime() > now.getTime();
     if (isFuture && !travellerMode && !checked[key]) {
-      setSettingsNotice(
-        `${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`
-      );
+      const msg = `${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`;
+      setSettingsNotice(msg);
+      showToast(msg);
       return;
     }
 
@@ -1248,80 +1316,6 @@ export default function App() {
     );
   };
 
-  useEffect(() => {
-    if (!session?.user) return;
-    const logsChannel = supabase
-      .channel('prayer-logs-live')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'prayer_logs' },
-        () => {
-          if (selectedCircleId) {
-            loadCircleMembers(selectedCircleId);
-            if (tab === 'history' && historyScope === 'circle') {
-              loadCircleHistory(selectedCircleId);
-            }
-          }
-          if (tab === 'history' && historyScope === 'me') {
-            loadHistory();
-          }
-        }
-      )
-      .subscribe();
-
-    const travellerChannel = supabase
-      .channel('traveller-days-live')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'traveller_days' },
-        () => {
-          if (selectedCircleId) {
-            loadCircleMembers(selectedCircleId);
-            if (tab === 'history' && historyScope === 'circle') {
-              loadCircleHistory(selectedCircleId);
-            }
-          }
-        }
-      )
-      .subscribe();
-
-    const scheduleChannel = supabase
-      .channel('prayer-schedules-live')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'prayer_schedules' },
-        () => {
-          if (selectedCircleId) {
-            loadCircleMembers(selectedCircleId);
-          }
-        }
-      )
-      .subscribe();
-
-    const profilesChannel = supabase
-      .channel('profiles-live')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        () => {
-          if (selectedCircleId) {
-            loadCircleMembers(selectedCircleId);
-            if (tab === 'history' && historyScope === 'circle') {
-              loadCircleHistory(selectedCircleId);
-            }
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(logsChannel);
-      supabase.removeChannel(travellerChannel);
-      supabase.removeChannel(scheduleChannel);
-      supabase.removeChannel(profilesChannel);
-    };
-  }, [session?.user?.id, selectedCircleId, todayKey, tab, historyScope]);
-
   const createCircle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session?.user || !newCircleName.trim()) return;
@@ -1386,8 +1380,9 @@ export default function App() {
     setSelectedCircleId(found.id);
   };
 
-  const leaveCircle = async (circleId: string) => {
+  const leaveCircle = async (circleId: string, circleName: string) => {
     if (!session?.user) return;
+    if (!window.confirm(`Leave "${circleName}"?`)) return;
     setCircleMessage('');
 
     const { error } = await supabase
@@ -1407,10 +1402,12 @@ export default function App() {
     setMembers([]);
     setCircleHistory([]);
     setCircleMessage('You left the circle.');
+    showToast(`Left ${circleName}`);
   };
 
-  const removeMember = async (circleId: string, userIdToRemove: string) => {
+  const removeMember = async (circleId: string, userIdToRemove: string, memberName: string) => {
     if (selectedCircle?.created_by !== session?.user?.id) return;
+    if (!window.confirm(`Remove ${memberName} from this circle?`)) return;
     setCircleMessage('');
 
     const { data, error } = await supabase
@@ -1429,6 +1426,7 @@ export default function App() {
       return;
     }
     setCircleMessage('Member removed.');
+    showToast(`Removed ${memberName}`);
     await loadCircleMembers(circleId);
   };
 
@@ -1441,7 +1439,7 @@ export default function App() {
   const isCompact = density === 'compact';
 
   const touchBtnBase: React.CSSProperties = {
-    minHeight: '38px',
+    minHeight: '40px',
     touchAction: 'manipulation',
     WebkitTapHighlightColor: 'transparent',
     cursor: 'pointer',
@@ -1455,19 +1453,19 @@ export default function App() {
     border: `1px solid ${activeTheme.border}`,
     borderRadius: '12px',
     padding: '11px 13px',
-    fontSize: '15px',
+    fontSize: '16px',
     minHeight: '44px',
   };
 
   const miniNumberStyle: React.CSSProperties = {
-    width: '66px',
+    width: '74px',
     minHeight: '36px',
     background: 'rgba(2,6,23,0.75)',
     color: '#f8fafc',
     border: `1px solid ${activeTheme.border}`,
     borderRadius: '9px',
     padding: '4px 6px',
-    fontSize: '13px',
+    fontSize: '16px',
     textAlign: 'center',
   };
 
@@ -1479,7 +1477,7 @@ export default function App() {
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
         paddingTop: 'calc(14px + env(safe-area-inset-top))',
-        paddingBottom: 'calc(36px + env(safe-area-inset-bottom))',
+        paddingBottom: 'calc(88px + env(safe-area-inset-bottom))',
         paddingLeft: 'calc(14px + env(safe-area-inset-left))',
         paddingRight: 'calc(14px + env(safe-area-inset-right))',
         display: 'flex',
@@ -1512,53 +1510,63 @@ export default function App() {
             border: `1px solid ${activeTheme.border}`,
           }}
         >
-          <div style={{ minWidth: 0 }}>
-            <h1
-              style={{
-                margin: 0,
-                fontSize: '19px',
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              Prayer Circles
-            </h1>
-            <p
-              style={{
-                margin: '2px 0 0',
-                color: '#94a3b8',
-                fontSize: '11px',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {todayKey} · {locationConfig.label}
-              {travellerMode ? ' · Traveller' : ''}
-            </p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+            <Avatar
+              name={displayName || session?.user?.email || 'Me'}
+              src={avatarUrl}
+              size={32}
+              bg={activeAccent.primary}
+              color={activeAccent.ink}
+            />
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: '18px',
+                  fontWeight: 700,
+                  letterSpacing: '-0.02em',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                Prayer Circles
+              </h1>
+              <p
+                style={{
+                  margin: '2px 0 0',
+                  color: '#94a3b8',
+                  fontSize: '11px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {todayKey} · {locationConfig.label}
+                {travellerMode ? ' · Traveller' : ''}
+              </p>
+            </div>
           </div>
           <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
             <button
               type="button"
               onClick={() => {
-                setShowCirclesPanel((prev) => !prev);
-                setShowSettingsPanel(false);
+                setShowCirclesSheet(true);
+                setShowSettingsSheet(false);
               }}
               style={{
                 ...touchBtnBase,
-                background: showCirclesPanel ? activeAccent.primary : 'rgba(255,255,255,0.06)',
-                color: showCirclesPanel ? activeAccent.ink : '#e2e8f0',
-                border: showCirclesPanel
+                minHeight: '36px',
+                background: showCirclesSheet ? activeAccent.primary : 'rgba(255,255,255,0.06)',
+                color: showCirclesSheet ? activeAccent.ink : '#e2e8f0',
+                border: showCirclesSheet
                   ? `1px solid ${activeAccent.primary}`
                   : `1px solid ${activeTheme.border}`,
                 borderRadius: '11px',
                 padding: '0 11px',
                 fontSize: '12px',
                 fontWeight: 600,
-                maxWidth: '118px',
+                maxWidth: '114px',
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -1569,14 +1577,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setShowSettingsPanel((prev) => !prev);
-                setShowCirclesPanel(false);
+                setShowSettingsSheet(true);
+                setShowCirclesSheet(false);
               }}
               style={{
                 ...touchBtnBase,
-                background: showSettingsPanel ? activeAccent.primary : 'rgba(255,255,255,0.06)',
-                color: showSettingsPanel ? activeAccent.ink : '#e2e8f0',
-                border: showSettingsPanel
+                minHeight: '36px',
+                background: showSettingsSheet ? activeAccent.primary : 'rgba(255,255,255,0.06)',
+                color: showSettingsSheet ? activeAccent.ink : '#e2e8f0',
+                border: showSettingsSheet
                   ? `1px solid ${activeAccent.primary}`
                   : `1px solid ${activeTheme.border}`,
                 borderRadius: '11px',
@@ -1590,20 +1599,600 @@ export default function App() {
           </div>
         </header>
 
-        {/* Settings Panel */}
-        {showSettingsPanel && (
+        {isStandaloneIosHint && (
           <div
             style={{
-              background: activeTheme.surface,
+              padding: '10px 12px',
+              borderRadius: '13px',
+              background: activeAccent.tintBg,
               border: `1px solid ${activeAccent.tintBorder}`,
+              fontSize: '12px',
+              color: activeAccent.softText,
+            }}
+          >
+            iOS tip: Tap <strong>Share → Add to Home Screen</strong> in Safari for full-screen mode.
+          </div>
+        )}
+
+        {toast && (
+          <div
+            style={{
+              padding: '10px 13px',
+              borderRadius: '13px',
+              background: activeTheme.surface,
+              border: `1px solid ${activeAccent.bright}`,
+              fontSize: '12px',
+              color: '#f8fafc',
+            }}
+          >
+            {toast}
+          </div>
+        )}
+
+        {tab === 'today' ? (
+          <>
+            {/* Hero Card */}
+            <div
+              style={{
+                background: `linear-gradient(135deg, ${activeAccent.heroStart} 0%, ${activeTheme.heroEnd} 100%)`,
+                border: `1px solid ${activeAccent.tintBorder}`,
+                borderRadius: '22px',
+                padding: isCompact ? '16px' : '20px',
+                boxShadow: '0 14px 32px rgba(0,0,0,0.35)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', color: activeAccent.softText }}>
+                    {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
+                  </div>
+                  <div style={{ fontSize: isCompact ? '26px' : '30px', fontWeight: 700, marginTop: '3px' }}>
+                    {nextPrayerInfo ? nextPrayerInfo.label : 'Done'}
+                  </div>
+                </div>
+                {nextPrayerInfo && (
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '21px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                      {formatTime(nextPrayerInfo.time)}
+                    </div>
+                    <div style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
+                      in {nextPrayerInfo.countdown}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ marginTop: isCompact ? '14px' : '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#e2e8f0', marginBottom: '6px' }}>
+                  <span>Daily Progress</span>
+                  <span>{completedCount} / 5 completed</span>
+                </div>
+                <div style={{ height: '8px', borderRadius: '999px', background: 'rgba(255,255,255,0.14)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${progressPct}%`,
+                      height: '100%',
+                      background: activeAccent.bright,
+                      borderRadius: '999px',
+                      transition: 'width 0.25s ease',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Method Selector */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#94a3b8' }}>
+              <span>Calculation method</span>
+              <select
+                value={method}
+                onChange={(e) => setMethod(e.target.value as MethodKey)}
+                style={{
+                  background: activeTheme.surface,
+                  color: '#f8fafc',
+                  border: `1px solid ${activeTheme.border}`,
+                  borderRadius: '10px',
+                  padding: '7px 10px',
+                  fontSize: '13px',
+                  minHeight: '38px',
+                }}
+              >
+                {Object.entries(METHODS).map(([key, item]) => (
+                  <option key={key} value={key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {settingsNotice && (
+              <p style={{ margin: 0, fontSize: '12px', color: '#fbbf24' }}>{settingsNotice}</p>
+            )}
+
+            {/* Prayer List */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '7px' : '10px' }}>
+              {PRAYERS.map(({ key, label, arabic }) => {
+                const isDone = checked[key];
+                const prayerTime = times[key];
+                const isFuture = prayerTime.getTime() > now.getTime();
+                const isLocked = isFuture && !travellerMode && !isDone;
+                const isNext = nextPrayerInfo?.key === key;
+
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => togglePrayer(key)}
+                    aria-disabled={isLocked}
+                    style={{
+                      ...touchBtnBase,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: isCompact ? '11px 14px' : '15px 16px',
+                      borderRadius: '15px',
+                      border: isDone
+                        ? `1px solid ${activeAccent.primary}`
+                        : isNext
+                        ? `1px solid ${activeAccent.bright}`
+                        : `1px solid ${activeTheme.border}`,
+                      background: isDone
+                        ? activeAccent.tintBg
+                        : isNext
+                        ? 'rgba(255,255,255,0.06)'
+                        : activeTheme.card,
+                      color: '#f8fafc',
+                      cursor: isLocked ? 'not-allowed' : 'pointer',
+                      opacity: isLocked ? 0.62 : 1,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
+                      <span
+                        style={{
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '50%',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          background: isDone ? activeAccent.primary : 'transparent',
+                          border: isDone ? `1px solid ${activeAccent.primary}` : '1px solid #64748b',
+                          color: isDone ? activeAccent.ink : 'transparent',
+                          flexShrink: 0,
+                        }}
+                      >
+                        ✓
+                      </span>
+                      <div style={{ textAlign: 'left', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '15px', fontWeight: 600 }}>{label}</span>
+                          {isNext && !isDone && (
+                            <span style={{ fontSize: '10px', color: activeAccent.bright, textTransform: 'uppercase' }}>
+                              Next
+                            </span>
+                          )}
+                          {isLocked && (
+                            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase' }}>
+                              Upcoming
+                            </span>
+                          )}
+                          {members.length > 0 && (
+                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap', alignItems: 'center' }}>
+                              {members.map((m) => {
+                                const memberDone = m.completed[key];
+                                const memberEnd = getPrayerEndTimesForSchedule(
+                                  m.schedule ?? {
+                                    method,
+                                    lat: locationConfig.lat,
+                                    lng: locationConfig.lng,
+                                  },
+                                  now
+                                )[key];
+                                const prayerPassed = now.getTime() >= memberEnd.getTime();
+                                const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
+
+                                return (
+                                  <span
+                                    key={m.user_id}
+                                    title={`${m.display_name}: ${
+                                      memberDone
+                                        ? 'Prayed'
+                                        : m.traveller_mode
+                                        ? 'Traveller Mode (no missed mark)'
+                                        : isMissed
+                                        ? 'Missed'
+                                        : 'Not yet'
+                                    }`}
+                                    style={{
+                                      display: 'inline-flex',
+                                      borderRadius: '50%',
+                                      padding: isMissed ? '1px' : 0,
+                                      border: memberDone
+                                        ? `1.5px solid ${activeAccent.bright}`
+                                        : isMissed
+                                        ? '1.5px solid #ef4444'
+                                        : '1.5px solid rgba(148,163,184,0.35)',
+                                    }}
+                                  >
+                                    <Avatar
+                                      name={m.display_name}
+                                      src={m.avatar_url}
+                                      size={19}
+                                      bg={
+                                        memberDone
+                                          ? activeAccent.primary
+                                          : isMissed
+                                          ? 'rgba(239,68,68,0.28)'
+                                          : 'rgba(51,65,85,0.75)'
+                                      }
+                                      color={
+                                        memberDone
+                                          ? activeAccent.ink
+                                          : isMissed
+                                          ? '#fca5a5'
+                                          : '#94a3b8'
+                                      }
+                                    />
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                          {arabic} · ends {formatTime(prayerEndTimes[key])}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '14px',
+                        fontWeight: 600,
+                        color: isDone ? activeAccent.softText : '#e2e8f0',
+                        fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {formatTime(prayerTime)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div
+            style={{
+              background: activeTheme.card,
+              border: `1px solid ${activeTheme.border}`,
               borderRadius: '18px',
               padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>History</strong>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  background: 'rgba(2,6,23,0.45)',
+                  padding: '3px',
+                  borderRadius: '10px',
+                  gap: '3px',
+                }}
+              >
+                {(['me', 'circle'] as HistoryScope[]).map((scope) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    onClick={() => setHistoryScope(scope)}
+                    style={{
+                      ...touchBtnBase,
+                      minHeight: '34px',
+                      padding: '0 12px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      background: historyScope === scope ? activeAccent.primary : 'transparent',
+                      color: historyScope === scope ? activeAccent.ink : '#cbd5e1',
+                    }}
+                  >
+                    {scope === 'me' ? 'Me' : 'Circle'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {historyScope === 'me' ? (
+              history.length === 0 ? (
+                <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
+                  No saved days yet. Check off prayers on the Today tab and they will appear here.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {history.map((day) => {
+                    const count = Object.values(day.completed).filter(Boolean).length;
+                    return (
+                      <div
+                        key={day.date}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '10px 12px',
+                          borderRadius: '12px',
+                          background:
+                            day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          border:
+                            day.date === todayKey
+                              ? `1px solid ${activeAccent.tintBorder}`
+                              : '1px solid transparent',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                            {formatDayLabel(day.date)}
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                          <div style={{ display: 'flex', gap: '4px' }}>
+                            {PRAYERS.map(({ key, label }) => (
+                              <span
+                                key={key}
+                                title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
+                                style={{
+                                  width: '12px',
+                                  height: '12px',
+                                  borderRadius: '50%',
+                                  background: day.completed[key] ? activeAccent.primary : '#334155',
+                                }}
+                              />
+                            ))}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '13px',
+                              color: count === 5 ? activeAccent.bright : activeAccent.softText,
+                              fontWeight: 700,
+                              fontVariantNumeric: 'tabular-nums',
+                              minWidth: '28px',
+                              textAlign: 'right',
+                            }}
+                          >
+                            {count}/5
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : !selectedCircle ? (
+              <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
+                Tap <strong>Circles</strong> in the top bar to sign in and join a circle first.
+              </p>
+            ) : circleHistory.length === 0 ? (
+              <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
+                No circle history yet.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                  Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
+                </div>
+                {circleHistory.map((day) => {
+                  const isPastDay = day.date < todayKey;
+                  return (
+                    <div
+                      key={day.date}
+                      style={{
+                        padding: '11px 12px',
+                        borderRadius: '13px',
+                        background:
+                          day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                        border:
+                          day.date === todayKey
+                            ? `1px solid ${activeAccent.tintBorder}`
+                            : '1px solid transparent',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
+                        <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {day.members.map((m) => {
+                          const missedPastDay =
+                            isPastDay && m.count < 5 && !m.traveller_mode;
+                          return (
+                            <div
+                              key={m.user_id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '8px',
+                                fontSize: '12px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    borderRadius: '50%',
+                                    border: missedPastDay ? '1.5px solid #ef4444' : 'none',
+                                  }}
+                                >
+                                  <Avatar
+                                    name={m.display_name}
+                                    src={m.avatar_url}
+                                    size={22}
+                                    bg={
+                                      m.count === 5
+                                        ? activeAccent.primary
+                                        : missedPastDay
+                                        ? 'rgba(239,68,68,0.28)'
+                                        : '#334155'
+                                    }
+                                    color={
+                                      m.count === 5
+                                        ? activeAccent.ink
+                                        : missedPastDay
+                                        ? '#fca5a5'
+                                        : '#e2e8f0'
+                                    }
+                                  />
+                                </span>
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {m.display_name}
+                                  {m.traveller_mode ? ' · Traveller' : ''}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                <div style={{ display: 'flex', gap: '3px' }}>
+                                  {PRAYERS.map(({ key }) => (
+                                    <span
+                                      key={key}
+                                      style={{
+                                        width: '8px',
+                                        height: '8px',
+                                        borderRadius: '50%',
+                                        background: m.completed[key] ? activeAccent.primary : '#334155',
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                                <span
+                                  style={{
+                                    color: missedPastDay ? '#fca5a5' : activeAccent.softText,
+                                    fontVariantNumeric: 'tabular-nums',
+                                  }}
+                                >
+                                  {m.count}/5
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Fixed Thumb-Zone Bottom Tab Bar */}
+      <nav
+        style={{
+          position: 'fixed',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          zIndex: 30,
+          background: activeTheme.surface,
+          backdropFilter: 'blur(14px)',
+          borderTop: `1px solid ${activeTheme.border}`,
+          paddingBottom: 'env(safe-area-inset-bottom)',
+          display: 'flex',
+          justifyContent: 'center',
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            maxWidth: '440px',
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '8px',
+            padding: '6px 12px',
+          }}
+        >
+          {(['today', 'history'] as TabKey[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              style={{
+                ...touchBtnBase,
+                borderRadius: '12px',
+                border: 'none',
+                background: tab === key ? activeAccent.primary : 'transparent',
+                color: tab === key ? activeAccent.ink : '#cbd5e1',
+                fontWeight: 700,
+                fontSize: '14px',
+              }}
+            >
+              {key === 'today' ? 'Today' : 'History'}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {/* Settings Bottom Sheet */}
+      {showSettingsSheet && (
+        <div
+          onClick={() => setShowSettingsSheet(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              maxHeight: '86dvh',
+              overflowY: 'auto',
+              background: activeTheme.surface,
+              borderTopLeftRadius: '22px',
+              borderTopRightRadius: '22px',
+              border: `1px solid ${activeAccent.tintBorder}`,
+              padding: '16px 16px calc(24px + env(safe-area-inset-bottom))',
               display: 'flex',
               flexDirection: 'column',
               gap: '14px',
             }}
           >
-            <strong style={{ fontSize: '15px' }}>Settings</strong>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: '16px' }}>Settings</strong>
+              <button
+                type="button"
+                onClick={() => setShowSettingsSheet(false)}
+                style={{
+                  ...touchBtnBase,
+                  minHeight: '34px',
+                  padding: '0 12px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  background: activeTheme.card,
+                  color: '#e2e8f0',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                Done
+              </button>
+            </div>
 
             {/* Profile Picture */}
             <div
@@ -1628,7 +2217,7 @@ export default function App() {
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>Profile picture</div>
                   <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                    {uploadingAvatar ? 'Uploading...' : 'Shown in circles & prayer rows'}
+                    {uploadingAvatar ? 'Compressing & uploading...' : 'Shown in circles & prayer rows'}
                   </div>
                 </div>
               </div>
@@ -1940,6 +2529,7 @@ export default function App() {
                         <span>Notify</span>
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={1}
                           max={240}
                           value={selfBeforeEndMins}
@@ -1977,6 +2567,7 @@ export default function App() {
                         <span>Notify</span>
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={1}
                           max={240}
                           value={circleBeforeEndMins}
@@ -2035,7 +2626,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
                 {PRESET_CITIES.map((city) => (
                   <button
                     key={city.label}
@@ -2051,12 +2642,14 @@ export default function App() {
                       setCustomLat(String(city.lat));
                       setCustomLng(String(city.lng));
                       setSettingsNotice(`Location set to ${city.label}.`);
+                      showToast(`Location set to ${city.label}.`);
                     }}
                     style={{
                       ...touchBtnBase,
                       minHeight: '34px',
                       padding: '0 11px',
                       borderRadius: '999px',
+                      flexShrink: 0,
                       border:
                         locationConfig.label === city.label
                           ? `1px solid ${activeAccent.bright}`
@@ -2117,21 +2710,61 @@ export default function App() {
               <p style={{ margin: 0, fontSize: '12px', color: activeAccent.softText }}>{settingsNotice}</p>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Circles Management Panel */}
-        {showCirclesPanel && (
+      {/* Circles Bottom Sheet */}
+      {showCirclesSheet && (
+        <div
+          onClick={() => setShowCirclesSheet(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+          }}
+        >
           <div
+            onClick={(e) => e.stopPropagation()}
             style={{
+              width: '100%',
+              maxWidth: '440px',
+              maxHeight: '86dvh',
+              overflowY: 'auto',
               background: activeTheme.surface,
+              borderTopLeftRadius: '22px',
+              borderTopRightRadius: '22px',
               border: `1px solid ${activeAccent.tintBorder}`,
-              borderRadius: '18px',
-              padding: '16px',
+              padding: '16px 16px calc(24px + env(safe-area-inset-bottom))',
               display: 'flex',
               flexDirection: 'column',
               gap: '12px',
             }}
           >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: '16px' }}>Circles</strong>
+              <button
+                type="button"
+                onClick={() => setShowCirclesSheet(false)}
+                style={{
+                  ...touchBtnBase,
+                  minHeight: '34px',
+                  padding: '0 12px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  background: activeTheme.card,
+                  color: '#e2e8f0',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                Done
+              </button>
+            </div>
+
             {!session ? (
               <form onSubmit={handleAuth} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <strong style={{ fontSize: '15px' }}>
@@ -2268,7 +2901,7 @@ export default function App() {
                 {circleMessage && <p style={{ margin: 0, fontSize: '12px', color: activeAccent.softText }}>{circleMessage}</p>}
 
                 {circles.length > 0 && (
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
                     {circles.map((c) => (
                       <button
                         key={c.id}
@@ -2279,6 +2912,7 @@ export default function App() {
                           minHeight: '34px',
                           padding: '0 12px',
                           borderRadius: '999px',
+                          flexShrink: 0,
                           border:
                             selectedCircleId === c.id
                               ? `1px solid ${activeAccent.bright}`
@@ -2302,13 +2936,31 @@ export default function App() {
                         <strong style={{ color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {selectedCircle.name}
                         </strong>
-                        <span style={{ color: activeAccent.bright, fontFamily: 'monospace', flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(selectedCircle.invite_code);
+                            showToast('Invite code copied');
+                          }}
+                          style={{
+                            ...touchBtnBase,
+                            minHeight: '28px',
+                            padding: '0 8px',
+                            borderRadius: '7px',
+                            border: `1px solid ${activeTheme.border}`,
+                            background: activeTheme.card,
+                            color: activeAccent.bright,
+                            fontFamily: 'monospace',
+                            fontSize: '11px',
+                            flexShrink: 0,
+                          }}
+                        >
                           {selectedCircle.invite_code}
-                        </span>
+                        </button>
                       </div>
                       <button
                         type="button"
-                        onClick={() => leaveCircle(selectedCircle.id)}
+                        onClick={() => leaveCircle(selectedCircle.id, selectedCircle.name)}
                         style={{
                           ...touchBtnBase,
                           minHeight: '30px',
@@ -2360,7 +3012,7 @@ export default function App() {
                               m.user_id !== session?.user?.id && (
                                 <button
                                   type="button"
-                                  onClick={() => removeMember(selectedCircle.id, m.user_id)}
+                                  onClick={() => removeMember(selectedCircle.id, m.user_id, m.display_name)}
                                   aria-label={`Remove ${m.display_name}`}
                                   title="Remove member"
                                   style={{
@@ -2390,505 +3042,8 @@ export default function App() {
               </>
             )}
           </div>
-        )}
-
-        {/* Main Tab Bar */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '6px',
-            background: activeTheme.card,
-            border: `1px solid ${activeTheme.border}`,
-            padding: '4px',
-            borderRadius: '14px',
-          }}
-        >
-          {(['today', 'history'] as TabKey[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              style={{
-                ...touchBtnBase,
-                borderRadius: '10px',
-                border: 'none',
-                background: tab === key ? activeAccent.primary : 'transparent',
-                color: tab === key ? activeAccent.ink : '#cbd5e1',
-                fontWeight: 700,
-                fontSize: '14px',
-              }}
-            >
-              {key === 'today' ? 'Today' : 'History'}
-            </button>
-          ))}
         </div>
-
-        {tab === 'today' ? (
-          <>
-            {/* Hero Card */}
-            <div
-              style={{
-                background: `linear-gradient(135deg, ${activeAccent.heroStart} 0%, ${activeTheme.heroEnd} 100%)`,
-                border: `1px solid ${activeAccent.tintBorder}`,
-                borderRadius: '22px',
-                padding: isCompact ? '16px' : '20px',
-                boxShadow: '0 14px 32px rgba(0,0,0,0.35)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                <div>
-                  <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', color: activeAccent.softText }}>
-                    {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
-                  </div>
-                  <div style={{ fontSize: isCompact ? '26px' : '30px', fontWeight: 700, marginTop: '3px' }}>
-                    {nextPrayerInfo ? nextPrayerInfo.label : 'Done'}
-                  </div>
-                </div>
-                {nextPrayerInfo && (
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '21px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                      {formatTime(nextPrayerInfo.time)}
-                    </div>
-                    <div style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
-                      in {nextPrayerInfo.countdown}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div style={{ marginTop: isCompact ? '14px' : '18px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#e2e8f0', marginBottom: '6px' }}>
-                  <span>Daily Progress</span>
-                  <span>{completedCount} / 5 completed</span>
-                </div>
-                <div style={{ height: '8px', borderRadius: '999px', background: 'rgba(255,255,255,0.14)', overflow: 'hidden' }}>
-                  <div
-                    style={{
-                      width: `${progressPct}%`,
-                      height: '100%',
-                      background: activeAccent.bright,
-                      borderRadius: '999px',
-                      transition: 'width 0.25s ease',
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Method Selector */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#94a3b8' }}>
-              <span>Calculation method</span>
-              <select
-                value={method}
-                onChange={(e) => setMethod(e.target.value as MethodKey)}
-                style={{
-                  background: activeTheme.surface,
-                  color: '#f8fafc',
-                  border: `1px solid ${activeTheme.border}`,
-                  borderRadius: '10px',
-                  padding: '7px 10px',
-                  fontSize: '12px',
-                  minHeight: '36px',
-                }}
-              >
-                {Object.entries(METHODS).map(([key, item]) => (
-                  <option key={key} value={key}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {settingsNotice && !showSettingsPanel && (
-              <p style={{ margin: 0, fontSize: '12px', color: '#fbbf24' }}>{settingsNotice}</p>
-            )}
-
-            {/* Prayer List */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '7px' : '10px' }}>
-              {PRAYERS.map(({ key, label, arabic }) => {
-                const isDone = checked[key];
-                const prayerTime = times[key];
-                const isFuture = prayerTime.getTime() > now.getTime();
-                const isLocked = isFuture && !travellerMode && !isDone;
-                const isNext = nextPrayerInfo?.key === key;
-
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => togglePrayer(key)}
-                    aria-disabled={isLocked}
-                    style={{
-                      ...touchBtnBase,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: isCompact ? '11px 14px' : '15px 16px',
-                      borderRadius: '15px',
-                      border: isDone
-                        ? `1px solid ${activeAccent.primary}`
-                        : isNext
-                        ? `1px solid ${activeAccent.bright}`
-                        : `1px solid ${activeTheme.border}`,
-                      background: isDone
-                        ? activeAccent.tintBg
-                        : isNext
-                        ? 'rgba(255,255,255,0.06)'
-                        : activeTheme.card,
-                      color: '#f8fafc',
-                      cursor: isLocked ? 'not-allowed' : 'pointer',
-                      opacity: isLocked ? 0.62 : 1,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
-                      <span
-                        style={{
-                          width: '24px',
-                          height: '24px',
-                          borderRadius: '50%',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          background: isDone ? activeAccent.primary : 'transparent',
-                          border: isDone ? `1px solid ${activeAccent.primary}` : '1px solid #64748b',
-                          color: isDone ? activeAccent.ink : 'transparent',
-                          flexShrink: 0,
-                        }}
-                      >
-                        ✓
-                      </span>
-                      <div style={{ textAlign: 'left', minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '15px', fontWeight: 600 }}>{label}</span>
-                          {isNext && !isDone && (
-                            <span style={{ fontSize: '10px', color: activeAccent.bright, textTransform: 'uppercase' }}>
-                              Next
-                            </span>
-                          )}
-                          {isLocked && (
-                            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase' }}>
-                              Upcoming
-                            </span>
-                          )}
-                          {members.length > 0 && (
-                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap', alignItems: 'center' }}>
-                              {members.map((m) => {
-                                const memberDone = m.completed[key];
-                                const memberEnd = getPrayerEndTimesForSchedule(
-                                  m.schedule ?? {
-                                    method,
-                                    lat: locationConfig.lat,
-                                    lng: locationConfig.lng,
-                                  },
-                                  now
-                                )[key];
-                                const prayerPassed = now.getTime() >= memberEnd.getTime();
-                                const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
-
-                                return (
-                                  <span
-                                    key={m.user_id}
-                                    title={`${m.display_name}: ${
-                                      memberDone
-                                        ? 'Prayed'
-                                        : m.traveller_mode
-                                        ? 'Traveller Mode (no missed mark)'
-                                        : isMissed
-                                        ? 'Missed'
-                                        : 'Not yet'
-                                    }`}
-                                    style={{
-                                      display: 'inline-flex',
-                                      borderRadius: '50%',
-                                      padding: isMissed ? '1px' : 0,
-                                      border: memberDone
-                                        ? `1.5px solid ${activeAccent.bright}`
-                                        : isMissed
-                                        ? '1.5px solid #ef4444'
-                                        : '1.5px solid rgba(148,163,184,0.35)',
-                                    }}
-                                  >
-                                    <Avatar
-                                      name={m.display_name}
-                                      src={m.avatar_url}
-                                      size={19}
-                                      bg={
-                                        memberDone
-                                          ? activeAccent.primary
-                                          : isMissed
-                                          ? 'rgba(239,68,68,0.28)'
-                                          : 'rgba(51,65,85,0.75)'
-                                      }
-                                      color={
-                                        memberDone
-                                          ? activeAccent.ink
-                                          : isMissed
-                                          ? '#fca5a5'
-                                          : '#94a3b8'
-                                      }
-                                    />
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                          {arabic} · ends {formatTime(prayerEndTimes[key])}
-                        </div>
-                      </div>
-                    </div>
-                    <span
-                      style={{
-                        fontSize: '14px',
-                        fontWeight: 600,
-                        color: isDone ? activeAccent.softText : '#e2e8f0',
-                        fontVariantNumeric: 'tabular-nums',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {formatTime(prayerTime)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        ) : (
-          <div
-            style={{
-              background: activeTheme.card,
-              border: `1px solid ${activeTheme.border}`,
-              borderRadius: '18px',
-              padding: '16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>History</strong>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  background: 'rgba(2,6,23,0.45)',
-                  padding: '3px',
-                  borderRadius: '10px',
-                  gap: '3px',
-                }}
-              >
-                {(['me', 'circle'] as HistoryScope[]).map((scope) => (
-                  <button
-                    key={scope}
-                    type="button"
-                    onClick={() => setHistoryScope(scope)}
-                    style={{
-                      ...touchBtnBase,
-                      minHeight: '32px',
-                      padding: '0 12px',
-                      borderRadius: '8px',
-                      border: 'none',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      background: historyScope === scope ? activeAccent.primary : 'transparent',
-                      color: historyScope === scope ? activeAccent.ink : '#cbd5e1',
-                    }}
-                  >
-                    {scope === 'me' ? 'Me' : 'Circle'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {historyScope === 'me' ? (
-              history.length === 0 ? (
-                <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
-                  No saved days yet. Check off prayers on the Today tab and they will appear here.
-                </p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {history.map((day) => {
-                    const count = Object.values(day.completed).filter(Boolean).length;
-                    return (
-                      <div
-                        key={day.date}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '10px 12px',
-                          borderRadius: '12px',
-                          background:
-                            day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                          border:
-                            day.date === todayKey
-                              ? `1px solid ${activeAccent.tintBorder}`
-                              : '1px solid transparent',
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
-                            {formatDayLabel(day.date)}
-                          </div>
-                          <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                          <div style={{ display: 'flex', gap: '4px' }}>
-                            {PRAYERS.map(({ key, label }) => (
-                              <span
-                                key={key}
-                                title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
-                                style={{
-                                  width: '12px',
-                                  height: '12px',
-                                  borderRadius: '50%',
-                                  background: day.completed[key] ? activeAccent.primary : '#334155',
-                                }}
-                              />
-                            ))}
-                          </div>
-                          <span
-                            style={{
-                              fontSize: '13px',
-                              color: count === 5 ? activeAccent.bright : activeAccent.softText,
-                              fontWeight: 700,
-                              fontVariantNumeric: 'tabular-nums',
-                              minWidth: '28px',
-                              textAlign: 'right',
-                            }}
-                          >
-                            {count}/5
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )
-            ) : !selectedCircle ? (
-              <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
-                Tap <strong>Circles</strong> in the top bar to sign in and join a circle first.
-              </p>
-            ) : circleHistory.length === 0 ? (
-              <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
-                No circle history yet.
-              </p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                  Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
-                </div>
-                {circleHistory.map((day) => {
-                  const isPastDay = day.date < todayKey;
-                  return (
-                    <div
-                      key={day.date}
-                      style={{
-                        padding: '11px 12px',
-                        borderRadius: '13px',
-                        background:
-                          day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                        border:
-                          day.date === todayKey
-                            ? `1px solid ${activeAccent.tintBorder}`
-                            : '1px solid transparent',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
-                        <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {day.members.map((m) => {
-                          const missedPastDay =
-                            isPastDay && m.count < 5 && !m.traveller_mode;
-                          return (
-                            <div
-                              key={m.user_id}
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: '8px',
-                                fontSize: '12px',
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    display: 'inline-flex',
-                                    borderRadius: '50%',
-                                    border: missedPastDay ? '1.5px solid #ef4444' : 'none',
-                                  }}
-                                >
-                                  <Avatar
-                                    name={m.display_name}
-                                    src={m.avatar_url}
-                                    size={22}
-                                    bg={
-                                      m.count === 5
-                                        ? activeAccent.primary
-                                        : missedPastDay
-                                        ? 'rgba(239,68,68,0.28)'
-                                        : '#334155'
-                                    }
-                                    color={
-                                      m.count === 5
-                                        ? activeAccent.ink
-                                        : missedPastDay
-                                        ? '#fca5a5'
-                                        : '#e2e8f0'
-                                    }
-                                  />
-                                </span>
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {m.display_name}
-                                  {m.traveller_mode ? ' · Traveller' : ''}
-                                </span>
-                              </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                                <div style={{ display: 'flex', gap: '3px' }}>
-                                  {PRAYERS.map(({ key }) => (
-                                    <span
-                                      key={key}
-                                      style={{
-                                        width: '8px',
-                                        height: '8px',
-                                        borderRadius: '50%',
-                                        background: m.completed[key] ? activeAccent.primary : '#334155',
-                                      }}
-                                    />
-                                  ))}
-                                </div>
-                                <span
-                                  style={{
-                                    color: missedPastDay ? '#fca5a5' : activeAccent.softText,
-                                    fontVariantNumeric: 'tabular-nums',
-                                  }}
-                                >
-                                  {m.count}/5
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
