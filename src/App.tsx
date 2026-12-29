@@ -2546,32 +2546,61 @@ export default function App() {
             )}
           </div>
         ) : (
-          /* More Tab: Qibla Compass & Tasbih Counter */
+          /* More Tab: 2-column floating rounded squares + Qibla Compass & Tasbih Counter */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {moreTool === 'menu' ? (
-              <>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '12px',
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => setMoreTool('qibla')}
                   style={{
                     ...touchBtnBase,
+                    aspectRatio: '1 / 1',
                     padding: '16px',
-                    borderRadius: cardRadius,
+                    borderRadius: radiusMode === 'sharp' ? '12px' : '22px',
                     border: cardBorder,
                     background: cardBg,
                     color: '#f8fafc',
                     display: 'flex',
-                    justifyContent: 'space-between',
+                    flexDirection: 'column',
                     alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '10px',
+                    boxShadow: '0 10px 24px rgba(0, 0, 0, 0.28)',
+                    backdropFilter: 'blur(12px)',
+                    textAlign: 'center',
                   }}
                 >
-                  <div style={{ textAlign: 'left' }}>
-                    <div style={{ fontSize: '15px', fontWeight: 700 }}>Qibla Compass</div>
-                    <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                      Bearing: {Math.round(qiblaBearing)}° from North ({locationConfig.label})
+                  <span
+                    style={{
+                      width: '48px',
+                      height: '48px',
+                      borderRadius: '14px',
+                      background: activeAccent.tintBg,
+                      border: `1px solid ${activeAccent.tintBorder}`,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: activeAccent.bright,
+                    }}
+                  >
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="9" />
+                      <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 700 }}>Qibla</div>
+                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
+                      {Math.round(qiblaBearing)}° N
                     </div>
                   </div>
-                  <span style={{ color: activeAccent.bright, fontSize: '18px' }}>→</span>
                 </button>
 
                 <button
@@ -2579,26 +2608,77 @@ export default function App() {
                   onClick={() => setMoreTool('tasbih')}
                   style={{
                     ...touchBtnBase,
+                    aspectRatio: '1 / 1',
                     padding: '16px',
-                    borderRadius: cardRadius,
-                    border: cardBorder,
-                    background: cardBg,
+                    borderRadius: radiusMode === 'sharp' ? '12px' : '22px',
+                    border:
+                      tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                        ? '1.5px solid #22c55e'
+                        : cardBorder,
+                    background:
+                      tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                        ? 'rgba(34, 197, 94, 0.16)'
+                        : cardBg,
                     color: '#f8fafc',
                     display: 'flex',
-                    justifyContent: 'space-between',
+                    flexDirection: 'column',
                     alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '10px',
+                    boxShadow: '0 10px 24px rgba(0, 0, 0, 0.28)',
+                    backdropFilter: 'blur(12px)',
+                    textAlign: 'center',
                   }}
                 >
-                  <div style={{ textAlign: 'left' }}>
-                    <div style={{ fontSize: '15px', fontWeight: 700 }}>Tasbih Counter</div>
-                    <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                      {tasbihLabel} · {tasbihCount}
+                  <span
+                    style={{
+                      width: '48px',
+                      height: '48px',
+                      borderRadius: '14px',
+                      background:
+                        tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                          ? 'rgba(34, 197, 94, 0.22)'
+                          : activeAccent.tintBg,
+                      border:
+                        tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                          ? '1px solid rgba(34, 197, 94, 0.5)'
+                          : `1px solid ${activeAccent.tintBorder}`,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color:
+                        tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                          ? '#4ade80'
+                          : activeAccent.bright,
+                    }}
+                  >
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="5" r="2" />
+                      <circle cx="17.5" cy="8.5" r="2" />
+                      <circle cx="17.5" cy="14.5" r="2" />
+                      <circle cx="12" cy="18" r="2" />
+                      <circle cx="6.5" cy="14.5" r="2" />
+                      <circle cx="6.5" cy="8.5" r="2" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 700 }}>Tasbih</div>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        color:
+                          tasbihTarget > 0 && tasbihCount >= tasbihTarget
+                            ? '#86efac'
+                            : '#94a3b8',
+                        marginTop: '2px',
+                      }}
+                    >
+                      {tasbihCount}
                       {tasbihTarget > 0 ? ` / ${tasbihTarget}` : ''}
                     </div>
                   </div>
-                  <span style={{ color: activeAccent.bright, fontSize: '18px' }}>→</span>
                 </button>
-              </>
+              </div>
             ) : moreTool === 'qibla' ? (
               <div
                 style={{
@@ -2695,117 +2775,151 @@ export default function App() {
                 )}
                 {compassError && <p style={{ margin: 0, fontSize: '12px', color: '#f87171' }}>{compassError}</p>}
               </div>
-            ) : (
-              <div
-                style={{
-                  padding: '18px',
-                  borderRadius: cardRadius,
-                  background: cardBg,
-                  border: cardBorder,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '14px',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    onClick={() => setMoreTool('menu')}
-                    style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
-                  >
-                    ← Back
-                  </button>
-                  <strong>Tasbih Counter</strong>
-                  <button
-                    type="button"
-                    onClick={() => setTasbihCount(0)}
-                    style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: '#f87171', fontSize: '12px', fontWeight: 600 }}
-                  >
-                    Reset
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', gap: '6px', overflowX: 'auto' }}>
-                  {['SubhanAllah', 'Alhamdulillah', 'Allahu Akbar'].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setTasbihLabel(preset)}
-                      style={{
-                        ...touchBtnBase,
-                        minHeight: '34px',
-                        padding: '0 12px',
-                        borderRadius: '999px',
-                        border:
-                          tasbihLabel === preset
-                            ? `1px solid ${activeAccent.bright}`
-                            : `1px solid ${activeTheme.border}`,
-                        background: tasbihLabel === preset ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                        color: '#f8fafc',
-                        fontSize: '12px',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.vibrate?.(15);
-                    setTasbihCount((c) => c + 1);
-                  }}
+            ) : (() => {
+              const targetReached = tasbihTarget > 0 && tasbihCount >= tasbihTarget;
+              return (
+                <div
                   style={{
-                    ...touchBtnBase,
-                    height: '180px',
+                    padding: '18px',
                     borderRadius: cardRadius,
-                    border: `2px solid ${activeAccent.tintBorder}`,
-                    background: activeAccent.tintBg,
-                    color: '#f8fafc',
+                    background: cardBg,
+                    border: cardBorder,
                     display: 'flex',
                     flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
+                    gap: '14px',
                   }}
                 >
-                  <span style={{ fontSize: '14px', color: activeAccent.softText }}>{tasbihLabel}</span>
-                  <span style={{ fontSize: '48px', fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
-                    {tasbihCount}
-                  </span>
-                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                    Tap to count{tasbihTarget > 0 ? ` · Target ${tasbihTarget}` : ''}
-                  </span>
-                </button>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
-                  {[33, 99, 0].map((t) => (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <button
-                      key={t}
                       type="button"
-                      onClick={() => setTasbihTarget(t)}
+                      onClick={() => setMoreTool('menu')}
+                      style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
+                    >
+                      ← Back
+                    </button>
+                    <strong>Tasbih Counter</strong>
+                    <button
+                      type="button"
+                      onClick={() => setTasbihCount(0)}
+                      style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: '#f87171', fontSize: '12px', fontWeight: 600 }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '6px', overflowX: 'auto' }}>
+                    {['SubhanAllah', 'Alhamdulillah', 'Allahu Akbar'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTasbihLabel(preset)}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '34px',
+                          padding: '0 12px',
+                          borderRadius: '999px',
+                          border:
+                            tasbihLabel === preset
+                              ? `1px solid ${activeAccent.bright}`
+                              : `1px solid ${activeTheme.border}`,
+                          background: tasbihLabel === preset ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.vibrate?.(targetReached ? 30 : 15);
+                      setTasbihCount((c) => c + 1);
+                    }}
+                    style={{
+                      ...touchBtnBase,
+                      height: '185px',
+                      borderRadius: cardRadius,
+                      border: targetReached
+                        ? '2px solid #22c55e'
+                        : `2px solid ${activeAccent.tintBorder}`,
+                      background: targetReached
+                        ? 'rgba(34, 197, 94, 0.2)'
+                        : activeAccent.tintBg,
+                      boxShadow: targetReached
+                        ? '0 0 24px rgba(34, 197, 94, 0.28)'
+                        : 'none',
+                      color: '#f8fafc',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      transition: 'background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease',
+                    }}
+                  >
+                    <span
                       style={{
-                        ...touchBtnBase,
-                        minHeight: '36px',
-                        borderRadius: '10px',
-                        border:
-                          tasbihTarget === t
-                            ? `1px solid ${activeAccent.bright}`
-                            : `1px solid ${activeTheme.border}`,
-                        background: tasbihTarget === t ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                        color: '#f8fafc',
-                        fontSize: '12px',
+                        fontSize: '14px',
+                        color: targetReached ? '#86efac' : activeAccent.softText,
                         fontWeight: 600,
                       }}
                     >
-                      {t === 0 ? 'No limit' : `Target ${t}`}
-                    </button>
-                  ))}
+                      {tasbihLabel}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '50px',
+                        fontWeight: 800,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: targetReached ? '#4ade80' : '#f8fafc',
+                      }}
+                    >
+                      {tasbihCount}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '12px',
+                        color: targetReached ? '#86efac' : '#94a3b8',
+                        fontWeight: targetReached ? 700 : 500,
+                      }}
+                    >
+                      {targetReached
+                        ? `Target reached! (${tasbihTarget})`
+                        : `Tap to count${tasbihTarget > 0 ? ` · Target ${tasbihTarget}` : ''}`}
+                    </span>
+                  </button>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                    {[33, 99, 0].map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setTasbihTarget(t)}
+                        style={{
+                          ...touchBtnBase,
+                          minHeight: '36px',
+                          borderRadius: '10px',
+                          border:
+                            tasbihTarget === t
+                              ? `1px solid ${activeAccent.bright}`
+                              : `1px solid ${activeTheme.border}`,
+                          background: tasbihTarget === t ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {t === 0 ? 'No limit' : `Target ${t}`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
       </div>
