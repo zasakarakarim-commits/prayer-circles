@@ -8,6 +8,16 @@ import {
 } from 'adhan';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
+import {
+  isNativeAndroid,
+  getNativeNotificationStatus,
+  requestNativeNotificationPermissions,
+  scheduleNativePrayerAlerts,
+  showNativeNotification,
+  checkForApkUpdate,
+  openExternalUrl,
+  type ApkUpdateInfo,
+} from './nativeBridge';
 
 type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
 type PrayerStatus = 'none' | 'prayed' | 'late';
@@ -505,6 +515,8 @@ const DEFAULT_LOCATION: SavedLocation = {
 };
 
 export default function App() {
+  const nativeAndroid = isNativeAndroid();
+
   const [tab, setTab] = useState<TabKey>('today');
   const [moreTool, setMoreTool] = useState<MoreTool>('menu');
   const [historyScope, setHistoryScope] = useState<HistoryScope>('me');
@@ -513,6 +525,7 @@ export default function App() {
   const [settingsFolder, setSettingsFolder] = useState<SettingsFolder>('menu');
   const [nudgeTarget, setNudgeTarget] = useState<NudgeTarget | null>(null);
   const [sendingNudge, setSendingNudge] = useState(false);
+  const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
 
   const [confirmUncheckKey, setConfirmUncheckKey] = useState<PrayerKey | null>(null);
   const [confirmLateCheckKey, setConfirmLateCheckKey] = useState<PrayerKey | null>(null);
@@ -606,6 +619,7 @@ export default function App() {
     return localStorage.getItem('prayer-notify-missed') === 'true';
   });
   const [notificationStatus, setNotificationStatus] = useState<string>(() => {
+    if (nativeAndroid) return 'Checking Android permission...';
     if (typeof Notification === 'undefined') return 'Not supported on this device';
     if (Notification.permission === 'granted') return 'Permission granted';
     if (Notification.permission === 'denied') return 'Blocked in browser settings';
@@ -700,14 +714,36 @@ export default function App() {
   );
 
   const isStandaloneIosHint = useMemo(() => {
-    if (typeof window === 'undefined') return false;
+    if (nativeAndroid || typeof window === 'undefined') return false;
     const ua = window.navigator.userAgent;
     const isIos = /iPad|iPhone|iPod/.test(ua);
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
     return isIos && !standalone;
-  }, []);
+  }, [nativeAndroid]);
+
+  // Sync notification status on native Android
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    getNativeNotificationStatus()
+      .then((status) => setNotificationStatus(status))
+      .catch(() => setNotificationStatus('Android notifications ready'));
+  }, [nativeAndroid, notificationsEnabled]);
+
+  // Check for newer APK release on Android
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    let cancelled = false;
+    checkForApkUpdate()
+      .then((info) => {
+        if (!cancelled && info) setApkUpdate(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeAndroid]);
 
   // Persist appearance, goal & settings
   useEffect(() => localStorage.setItem('prayer-theme', theme), [theme]);
@@ -853,12 +889,10 @@ export default function App() {
         return;
       }
 
-      // Shortest signed delta in [-180, 180] prevents 359° -> 1° spin-around
       let delta = normalized - prev;
       if (delta > 180) delta -= 360;
       if (delta < -180) delta += 360;
 
-      // Ignore tiny sensor chatter (< 1.5°), smooth larger turns
       if (Math.abs(delta) < 1.5) return;
 
       const alpha = Math.abs(delta) > 45 ? 0.45 : 0.25;
@@ -909,6 +943,42 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  const times = useMemo(() => {
+    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
+    const params = METHODS[method].create();
+    return new PrayerTimes(coordinates, now, params);
+  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
+
+  const tomorrowTimes = useMemo(() => {
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
+    const params = METHODS[method].create();
+    return new PrayerTimes(coordinates, tomorrow, params);
+  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
+
+  const prayerEndTimes: Record<PrayerKey, Date> = useMemo(
+    () => ({
+      fajr: times.sunrise,
+      dhuhr: times.asr,
+      asr: times.maghrib,
+      maghrib: times.isha,
+      isha: tomorrowTimes.fajr,
+    }),
+    [times, tomorrowTimes]
+  );
+
+  // Schedule native Android LocalNotifications whenever prayer times/settings change
+  useEffect(() => {
+    if (!nativeAndroid || !notificationsEnabled) return;
+    const scheduleItems = PRAYERS.map((p, idx) => ({
+      id: 1000 + idx,
+      title: `${getPrayerLabel(p.key)} time`,
+      body: `It's time for ${getPrayerLabel(p.key)} (${p.arabic}) in ${locationConfig.label}.`,
+      at: times[p.key],
+    }));
+    scheduleNativePrayerAlerts(scheduleItems, notifyAtStart).catch(() => {});
+  }, [nativeAndroid, notificationsEnabled, notifyAtStart, times, locationConfig.label, prayerNameLang]);
+
   // Lightweight incoming nudge check on mount & resume
   useEffect(() => {
     if (!session?.user) return;
@@ -936,16 +1006,8 @@ export default function App() {
         const msg = `Circle reminder: time to pray ${prayerLabel}.`;
         showToast(msg);
 
-        if (
-          notificationsEnabled &&
-          typeof Notification !== 'undefined' &&
-          Notification.permission === 'granted'
-        ) {
-          try {
-            new Notification('Prayer Reminder', { body: msg, icon: '/icon-192.png' });
-          } catch {
-            // ignore restricted browsers
-          }
+        if (notificationsEnabled) {
+          await showNativeNotification('Prayer Reminder', msg).catch(() => {});
         }
       }
     };
@@ -963,41 +1025,15 @@ export default function App() {
     };
   }, [session?.user?.id, todayKey, notificationsEnabled, prayerNameLang]);
 
-  const times = useMemo(() => {
-    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
-    const params = METHODS[method].create();
-    return new PrayerTimes(coordinates, now, params);
-  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
-
-  const tomorrowTimes = useMemo(() => {
-    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
-    const params = METHODS[method].create();
-    return new PrayerTimes(coordinates, tomorrow, params);
-  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
-
-  const prayerEndTimes: Record<PrayerKey, Date> = useMemo(
-    () => ({
-      fajr: times.sunrise,
-      dhuhr: times.asr,
-      asr: times.maghrib,
-      maghrib: times.isha,
-      isha: tomorrowTimes.fajr,
-    }),
-    [times, tomorrowTimes]
-  );
-
-  // Client-side notifications
+  // Client-side / native foreground notifications
   useEffect(() => {
-    if (!notificationsEnabled || typeof Notification === 'undefined') return;
-    if (Notification.permission !== 'granted') return;
+    if (!notificationsEnabled) return;
+    if (!nativeAndroid && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) {
+      return;
+    }
 
-    const sendNotification = (title: string, body: string) => {
-      try {
-        new Notification(title, { body, icon: '/icon-192.png' });
-      } catch {
-        // ignore restricted browsers
-      }
+    const sendAlert = (title: string, body: string) => {
+      showNativeNotification(title, body).catch(() => {});
     };
 
     const fallbackSchedule: MemberSchedule = {
@@ -1013,11 +1049,11 @@ export default function App() {
       const startDiffMs = now.getTime() - startTime.getTime();
       const remainingMs = endTime.getTime() - now.getTime();
 
-      if (notifyAtStart && startDiffMs >= 0 && startDiffMs < 60_000) {
+      if (!nativeAndroid && notifyAtStart && startDiffMs >= 0 && startDiffMs < 60_000) {
         const key = `${todayKey}-start-${p.key}`;
         if (!notifiedRef.current.has(key)) {
           notifiedRef.current.add(key);
-          sendNotification(
+          sendAlert(
             `${label} time`,
             `It's time for ${label} (${p.arabic}) in ${locationConfig.label}.`
           );
@@ -1031,7 +1067,7 @@ export default function App() {
           if (!notifiedRef.current.has(key)) {
             notifiedRef.current.add(key);
             const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
-            sendNotification(
+            sendAlert(
               `${label} ending soon`,
               `${minsLeft} min left before ${label} ends. Don't forget to pray and check it off!`
             );
@@ -1063,7 +1099,7 @@ export default function App() {
           const key = `${todayKey}-circle-end-${p.key}-${circleBeforeEndMins}`;
           if (!notifiedRef.current.has(key)) {
             notifiedRef.current.add(key);
-            sendNotification(
+            sendAlert(
               `Circle reminder: ${label}`,
               `${pendingNames.join(', ')} haven't checked off ${label} yet (≤${circleBeforeEndMins} min left on their schedule).`
             );
@@ -1093,7 +1129,7 @@ export default function App() {
           const key = `${todayKey}-missed-${p.key}`;
           if (!notifiedRef.current.has(key)) {
             notifiedRef.current.add(key);
-            sendNotification(
+            sendAlert(
               `Missed ${label}`,
               `${missedNames.join(', ')} missed ${label} before their window ended.`
             );
@@ -1102,6 +1138,7 @@ export default function App() {
       }
     }
   }, [
+    nativeAndroid,
     now,
     times,
     prayerEndTimes,
@@ -1533,7 +1570,6 @@ export default function App() {
     personalGoal,
   ]);
 
-  // Always returns the next upcoming prayer; after Isha, wraps to tomorrow's Fajr
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
       const t = times[p.key];
@@ -1635,6 +1671,21 @@ export default function App() {
       showToast('Notifications disabled.');
       return;
     }
+
+    if (nativeAndroid) {
+      const result = await requestNativeNotificationPermissions();
+      setNotificationStatus(result.statusText);
+      if (result.granted) {
+        setNotificationsEnabled(true);
+        setSettingsNotice('Android prayer notifications enabled.');
+        showToast('Notifications enabled.');
+      } else {
+        setSettingsNotice('Notification permission was not granted in Android.');
+        showToast('Notification permission not granted.');
+      }
+      return;
+    }
+
     if (typeof Notification === 'undefined') {
       setNotificationStatus('Not supported on this device');
       setSettingsNotice('Notifications are not supported in this browser.');
@@ -2203,6 +2254,45 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {apkUpdate && (
+          <div
+            style={{
+              padding: '10px 13px',
+              borderRadius: '13px',
+              background: activeAccent.tintBg,
+              border: `1px solid ${activeAccent.bright}`,
+              fontSize: '12px',
+              color: '#f8fafc',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+            }}
+          >
+            <div>
+              <strong>Update available</strong> ({apkUpdate.versionName})
+            </div>
+            <button
+              type="button"
+              onClick={() => openExternalUrl(apkUpdate.apkUrl)}
+              style={{
+                ...touchBtnBase,
+                minHeight: '32px',
+                padding: '0 12px',
+                borderRadius: '9px',
+                border: 'none',
+                background: activeAccent.primary,
+                color: activeAccent.ink,
+                fontSize: '12px',
+                fontWeight: 700,
+                flexShrink: 0,
+              }}
+            >
+              Download APK
+            </button>
+          </div>
+        )}
 
         {isStandaloneIosHint && (
           <div
@@ -2794,7 +2884,7 @@ export default function App() {
             )}
           </div>
         ) : (
-          /* More Tab: 2-column floating rounded squares + Qibla, Tasbih & Personal Goal */
+          /* More Tab */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {moreTool === 'menu' ? (
               <div
@@ -3029,7 +3119,6 @@ export default function App() {
                   <span style={{ width: '48px' }} />
                 </div>
 
-                {/* Goal Mode Switch */}
                 <div
                   style={{
                     display: 'grid',
@@ -3139,7 +3228,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Today's Progression */}
                 <div
                   style={{
                     padding: '12px',
@@ -3186,7 +3274,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Circle Members' Goals */}
                 {otherMembersWithGoals.length > 0 && (
                   <div
                     style={{
@@ -3271,7 +3358,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Recent Days Progression */}
                 {history.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <span style={{ fontSize: '11px', color: '#94a3b8' }}>Your recent days</span>
@@ -3342,7 +3428,6 @@ export default function App() {
                   <span style={{ width: '48px' }} />
                 </div>
 
-                {/* Centered Working Compass Dial */}
                 <div
                   style={{
                     width: '248px',
@@ -3363,7 +3448,6 @@ export default function App() {
                     transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
                   }}
                 >
-                  {/* Dial rotates so N tracks real North when live compass is on */}
                   <div
                     style={{
                       position: 'absolute',
@@ -3419,7 +3503,6 @@ export default function App() {
                       <text x="122" y="210" textAnchor="middle" dominantBaseline="central" fill="#94a3b8" fontSize="11" fontWeight="700">S</text>
                       <text x="34" y="122" textAnchor="middle" dominantBaseline="central" fill="#94a3b8" fontSize="11" fontWeight="700">W</text>
 
-                      {/* Qibla needle & Kaaba badge fixed to true Qibla bearing on the dial */}
                       <g
                         transform={`rotate(${qiblaBearing} 122 122)`}
                         style={{
@@ -3458,7 +3541,6 @@ export default function App() {
                     </svg>
                   </div>
 
-                  {/* Fixed top-of-phone lubber marker */}
                   <div
                     style={{
                       position: 'absolute',
@@ -3474,7 +3556,6 @@ export default function App() {
                     }}
                   />
 
-                  {/* Center Pivot Hub */}
                   <div
                     style={{
                       position: 'absolute',
@@ -4263,7 +4344,6 @@ export default function App() {
                   background: activeTheme.card,
                 }}
               >
-                {/* Horizontal Theme Preview Bar */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
                   <span style={{ fontSize: '11px', color: '#94a3b8' }}>Themes</span>
                   <div
@@ -4350,7 +4430,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Horizontal Accent Preview Bar */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
                   <span style={{ fontSize: '11px', color: '#94a3b8' }}>Accent colors</span>
                   <div
