@@ -67,6 +67,7 @@ type MemberProgress = {
   traveller_mode: boolean;
   menstrual_mode: boolean;
   schedule?: MemberSchedule;
+  goal?: PersonalGoalConfig;
 };
 
 type DayHistory = {
@@ -342,6 +343,30 @@ const isCompletedStatus = (s: PrayerStatus) => s === 'prayed' || s === 'late';
 
 const countCompleted = (map: Record<PrayerKey, PrayerStatus>) =>
   PRAYER_KEYS.filter((k) => isCompletedStatus(map[k])).length;
+
+function getGoalProgressFor(map: Record<PrayerKey, PrayerStatus>, goal: PersonalGoalConfig) {
+  if (goal.mode === 'specific') {
+    const targets = goal.selectedPrayers;
+    if (targets.length === 0) {
+      return { done: 0, total: 0, pct: 0, met: false };
+    }
+    const done = targets.filter((k) => isCompletedStatus(map[k])).length;
+    return {
+      done,
+      total: targets.length,
+      pct: Math.min(100, (done / targets.length) * 100),
+      met: done >= targets.length,
+    };
+  }
+  const done = countCompleted(map);
+  const total = Math.max(1, goal.targetCount);
+  return {
+    done,
+    total,
+    pct: Math.min(100, (done / total) * 100),
+    met: done >= total,
+  };
+}
 
 function getLocalDateKey(date: Date): string {
   const y = date.getFullYear();
@@ -690,7 +715,6 @@ export default function App() {
   useEffect(() => localStorage.setItem('prayer-clock-format', clockFormat), [clockFormat]);
   useEffect(() => localStorage.setItem('prayer-name-lang', prayerNameLang), [prayerNameLang]);
   useEffect(() => localStorage.setItem('prayer-radius-mode', radiusMode), [radiusMode]);
-  useEffect(() => localStorage.setItem('prayer-personal-goal', JSON.stringify(personalGoal)), [personalGoal]);
   useEffect(() => localStorage.setItem('prayer-tasbih-count', String(tasbihCount)), [tasbihCount]);
   useEffect(() => localStorage.setItem('prayer-tasbih-target', String(tasbihTarget)), [tasbihTarget]);
   useEffect(() => localStorage.setItem('prayer-tasbih-label', tasbihLabel), [tasbihLabel]);
@@ -701,6 +725,24 @@ export default function App() {
   useEffect(() => localStorage.setItem('prayer-notify-circle-before-end', String(notifyCircleBeforeEnd)), [notifyCircleBeforeEnd]);
   useEffect(() => localStorage.setItem('prayer-circle-before-end-mins', String(circleBeforeEndMins)), [circleBeforeEndMins]);
   useEffect(() => localStorage.setItem('prayer-notify-missed', String(notifyCircleMissed)), [notifyCircleMissed]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-personal-goal', JSON.stringify(personalGoal));
+    if (!session?.user) return;
+    (async () => {
+      await supabase.from('personal_goals').upsert(
+        {
+          user_id: session.user.id,
+          mode: personalGoal.mode,
+          target_count: personalGoal.targetCount,
+          selected_prayers: personalGoal.selectedPrayers,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      if (selectedCircleId) loadCircleMembers(selectedCircleId);
+    })();
+  }, [personalGoal, session?.user?.id]);
 
   useEffect(() => {
     localStorage.setItem(`prayer-traveller-mode-${todayKey}`, String(travellerMode));
@@ -1438,8 +1480,10 @@ export default function App() {
     locationConfig.lng,
     avatarUrl,
     displayName,
+    personalGoal,
   ]);
 
+  // Always returns the next upcoming prayer; after Isha, wraps to tomorrow's Fajr
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
       const t = times[p.key];
@@ -1451,12 +1495,23 @@ export default function App() {
         return {
           key: p.key,
           time: t,
+          isTomorrow: false,
           countdown: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`,
         };
       }
     }
-    return null;
-  }, [times, now]);
+    const fajrTomorrow = tomorrowTimes.fajr;
+    const diffSec = Math.max(0, Math.floor((fajrTomorrow.getTime() - now.getTime()) / 1000));
+    const h = Math.floor(diffSec / 3600);
+    const m = Math.floor((diffSec % 3600) / 60);
+    const s = diffSec % 60;
+    return {
+      key: 'fajr' as PrayerKey,
+      time: fajrTomorrow,
+      isTomorrow: true,
+      countdown: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`,
+    };
+  }, [times, tomorrowTimes, now]);
 
   const formatTime = (date: Date) =>
     date.toLocaleTimeString([], {
@@ -1695,6 +1750,7 @@ export default function App() {
       { data: travellerRows },
       { data: menstrualRows },
       { data: scheduleRows },
+      { data: goalRows },
     ] = await Promise.all([
       supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
       supabase
@@ -1717,6 +1773,10 @@ export default function App() {
         .select('user_id, method, lat, lng')
         .in('user_id', userIds)
         .eq('prayer_date', todayKey),
+      supabase
+        .from('personal_goals')
+        .select('user_id, mode, target_count, selected_prayers')
+        .in('user_id', userIds),
     ]);
 
     const profileMap = new Map<string, { display_name: string; avatar_url: string | null }>();
@@ -1737,6 +1797,21 @@ export default function App() {
     for (const s of scheduleRows ?? []) {
       const mKey = (s.method in METHODS ? s.method : 'Turkey') as MethodKey;
       scheduleMap.set(s.user_id, { method: mKey, lat: Number(s.lat), lng: Number(s.lng) });
+    }
+
+    const goalMap = new Map<string, PersonalGoalConfig>();
+    for (const g of goalRows ?? []) {
+      const mode: GoalMode = g.mode === 'specific' ? 'specific' : 'count';
+      const targetCount =
+        typeof g.target_count === 'number' && g.target_count >= 1 && g.target_count <= 5
+          ? g.target_count
+          : 5;
+      const selectedPrayers = Array.isArray(g.selected_prayers)
+        ? g.selected_prayers.filter((k: string): k is PrayerKey =>
+            PRAYER_KEYS.includes(k as PrayerKey)
+          )
+        : DEFAULT_GOAL.selectedPrayers;
+      goalMap.set(g.user_id, { mode, targetCount, selectedPrayers });
     }
 
     const progressMap = new Map<string, Record<PrayerKey, PrayerStatus>>();
@@ -1772,6 +1847,7 @@ export default function App() {
             uid === session?.user?.id
               ? { method, lat: locationConfig.lat, lng: locationConfig.lng }
               : scheduleMap.get(uid),
+          goal: uid === session?.user?.id ? personalGoal : goalMap.get(uid),
         };
       })
     );
@@ -1891,34 +1967,17 @@ export default function App() {
     await loadCircleMembers(circleId);
   };
 
-  const getGoalProgress = (map: Record<PrayerKey, PrayerStatus>) => {
-    if (personalGoal.mode === 'specific') {
-      const targets = personalGoal.selectedPrayers;
-      if (targets.length === 0) {
-        return { done: 0, total: 0, pct: 0, met: false };
-      }
-      const done = targets.filter((k) => isCompletedStatus(map[k])).length;
-      return {
-        done,
-        total: targets.length,
-        pct: Math.min(100, (done / targets.length) * 100),
-        met: done >= targets.length,
-      };
-    }
-    const done = countCompleted(map);
-    const total = Math.max(1, personalGoal.targetCount);
-    return {
-      done,
-      total,
-      pct: Math.min(100, (done / total) * 100),
-      met: done >= total,
-    };
-  };
-
   const completedCount = countCompleted(checked);
   const progressPct = (completedCount / 5) * 100;
-  const todayGoalProgress = getGoalProgress(checked);
+  const todayGoalProgress = getGoalProgressFor(checked, personalGoal);
   const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
+
+  const qiblaDelta =
+    deviceHeading === null
+      ? qiblaBearing
+      : (qiblaBearing - deviceHeading + 360) % 360;
+  const isAlignedWithQibla =
+    deviceHeading !== null && (qiblaDelta <= 8 || qiblaDelta >= 352);
 
   const activeTheme = THEMES[theme];
   const activeAccent = ACCENTS[accent];
@@ -1963,6 +2022,8 @@ export default function App() {
     setShowSettingsSheet(true);
     setShowCirclesSheet(false);
   };
+
+  const otherMembersWithGoals = members.filter((m) => m.user_id !== session?.user?.id);
 
   return (
     <div
@@ -2138,22 +2199,20 @@ export default function App() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
                 <div>
                   <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', color: activeAccent.softText }}>
-                    {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
+                    {nextPrayerInfo.isTomorrow ? 'Next Prayer (Tomorrow)' : 'Next Prayer'}
                   </div>
                   <div style={{ fontSize: isCompact ? '26px' : '30px', fontWeight: 700, marginTop: '3px' }}>
-                    {nextPrayerInfo ? getPrayerLabel(nextPrayerInfo.key) : 'Done'}
+                    {getPrayerLabel(nextPrayerInfo.key)}
                   </div>
                 </div>
-                {nextPrayerInfo && (
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '21px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                      {formatTime(nextPrayerInfo.time)}
-                    </div>
-                    <div style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
-                      in {nextPrayerInfo.countdown}
-                    </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: '21px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    {formatTime(nextPrayerInfo.time)}
                   </div>
-                )}
+                  <div style={{ fontSize: '12px', color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
+                    in {nextPrayerInfo.countdown}
+                  </div>
+                </div>
               </div>
 
               <div style={{ marginTop: isCompact ? '14px' : '18px' }}>
@@ -2214,7 +2273,7 @@ export default function App() {
                 const prayerTime = times[key];
                 const isFuture = prayerTime.getTime() > now.getTime();
                 const isLocked = isFuture && !travellerMode && !isChecked;
-                const isNext = nextPrayerInfo?.key === key;
+                const isNext = !nextPrayerInfo.isTomorrow && nextPrayerInfo.key === key;
 
                 return (
                   <div
@@ -2866,6 +2925,9 @@ export default function App() {
                           {personalGoal.mode === 'specific'
                             ? `${personalGoal.selectedPrayers.length} selected prayers`
                             : `${personalGoal.targetCount} prayers / day`}
+                          {otherMembersWithGoals.length > 0
+                            ? ` · ${otherMembersWithGoals.length} in circle`
+                            : ''}
                         </div>
                       </div>
                     </div>
@@ -3074,12 +3136,97 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Circle Members' Goals */}
+                {otherMembersWithGoals.length > 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      paddingTop: '6px',
+                      borderTop: `1px solid ${activeTheme.border}`,
+                    }}
+                  >
+                    <span style={{ fontSize: '11px', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      Circle Members&apos; Goals
+                    </span>
+                    {otherMembersWithGoals.map((m) => {
+                      const mGoal = m.goal ?? DEFAULT_GOAL;
+                      const mProg = getGoalProgressFor(m.completed, mGoal);
+                      const goalDesc =
+                        mGoal.mode === 'specific'
+                          ? mGoal.selectedPrayers.length > 0
+                            ? mGoal.selectedPrayers.map((k) => getPrayerLabel(k)).join(', ')
+                            : 'No prayers selected'
+                          : `${mGoal.targetCount} prayers / day`;
+                      return (
+                        <div
+                          key={m.user_id}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '12px',
+                            background: 'rgba(2,6,23,0.42)',
+                            border: mProg.met
+                              ? '1px solid rgba(34, 197, 94, 0.45)'
+                              : `1px solid ${activeTheme.border}`,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '7px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                              <Avatar
+                                name={m.display_name}
+                                src={m.avatar_url}
+                                size={24}
+                                bg={mProg.met ? '#22c55e' : activeAccent.primary}
+                                color={activeAccent.ink}
+                              />
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {m.display_name}
+                                </div>
+                                <div style={{ fontSize: '10px', color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {goalDesc}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              style={{
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                color: mProg.met ? '#4ade80' : activeAccent.bright,
+                                fontVariantNumeric: 'tabular-nums',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {mProg.done}/{mProg.total}
+                            </span>
+                          </div>
+                          <div style={{ height: '6px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${mProg.pct}%`,
+                                height: '100%',
+                                background: mProg.met ? '#22c55e' : activeAccent.primary,
+                                borderRadius: '999px',
+                                transition: 'width 0.25s ease',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {/* Recent Days Progression */}
                 {history.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Recent days</span>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Your recent days</span>
                     {history.slice(0, 7).map((day) => {
-                      const prog = getGoalProgress(day.completed);
+                      const prog = getGoalProgressFor(day.completed, personalGoal);
                       return (
                         <div
                           key={day.date}
@@ -3123,14 +3270,14 @@ export default function App() {
             ) : moreTool === 'qibla' ? (
               <div
                 style={{
-                  padding: '18px',
+                  padding: '20px 18px',
                   borderRadius: cardRadius,
                   background: cardBg,
                   border: cardBorder,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  gap: '14px',
+                  gap: '16px',
                 }}
               >
                 <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -3145,50 +3292,166 @@ export default function App() {
                   <span style={{ width: '48px' }} />
                 </div>
 
+                {/* Redesigned Compass Dial */}
                 <div
                   style={{
-                    width: '210px',
-                    height: '210px',
+                    width: '248px',
+                    height: '248px',
                     borderRadius: '50%',
-                    border: `2px solid ${activeAccent.tintBorder}`,
-                    background: 'rgba(2,6,23,0.45)',
+                    padding: '10px',
+                    background: isAlignedWithQibla
+                      ? 'radial-gradient(circle, rgba(34,197,94,0.22) 0%, rgba(2,6,23,0.9) 72%)'
+                      : `radial-gradient(circle, ${activeAccent.tintBg} 0%, rgba(2,6,23,0.92) 72%)`,
+                    border: isAlignedWithQibla
+                      ? '2px solid #22c55e'
+                      : `2px solid ${activeAccent.tintBorder}`,
+                    boxShadow: isAlignedWithQibla
+                      ? '0 0 36px rgba(34,197,94,0.38), inset 0 0 24px rgba(34,197,94,0.16)'
+                      : `0 18px 40px rgba(0,0,0,0.45), inset 0 0 22px rgba(255,255,255,0.04)`,
                     position: 'relative',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
                   }}
                 >
-                  <span style={{ position: 'absolute', top: '8px', fontSize: '11px', color: '#94a3b8' }}>N</span>
+                  <svg
+                    width="228"
+                    height="228"
+                    viewBox="0 0 228 228"
+                    style={{ position: 'absolute', inset: '10px', pointerEvents: 'none' }}
+                  >
+                    <circle
+                      cx="114"
+                      cy="114"
+                      r="108"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.08)"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx="114"
+                      cy="114"
+                      r="86"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.06)"
+                      strokeWidth="1"
+                      strokeDasharray="3 5"
+                    />
+                    {Array.from({ length: 72 }).map((_, i) => {
+                      const angle = i * 5;
+                      const isMajor = angle % 90 === 0;
+                      const isMedium = angle % 30 === 0 && !isMajor;
+                      const rad = ((angle - 90) * Math.PI) / 180;
+                      const rOuter = 104;
+                      const rInner = isMajor ? 91 : isMedium ? 95 : 99;
+                      return (
+                        <line
+                          key={i}
+                          x1={114 + rInner * Math.cos(rad)}
+                          y1={114 + rInner * Math.sin(rad)}
+                          x2={114 + rOuter * Math.cos(rad)}
+                          y2={114 + rOuter * Math.sin(rad)}
+                          stroke={
+                            isMajor
+                              ? angle === 0
+                                ? '#ef4444'
+                                : '#e2e8f0'
+                              : isMedium
+                              ? 'rgba(226,232,240,0.45)'
+                              : 'rgba(148,163,184,0.22)'
+                          }
+                          strokeWidth={isMajor ? 2.2 : isMedium ? 1.4 : 0.9}
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+                    <text x="114" y="29" textAnchor="middle" fill="#f87171" fontSize="13" fontWeight="800">
+                      N
+                    </text>
+                    <text x="199" y="119" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                      E
+                    </text>
+                    <text x="114" y="207" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                      S
+                    </text>
+                    <text x="29" y="119" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                      W
+                    </text>
+                  </svg>
+
+                  {/* Rotating Qibla Needle */}
                   <div
                     style={{
                       width: '100%',
                       height: '100%',
+                      position: 'relative',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      transform: `rotate(${
-                        deviceHeading === null
-                          ? qiblaBearing
-                          : (qiblaBearing - deviceHeading + 360) % 360
-                      }deg)`,
-                      transition: 'transform 0.15s linear',
+                      transform: `rotate(${qiblaDelta}deg)`,
+                      transition: 'transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)',
                     }}
                   >
-                    <div
-                      style={{
-                        width: '4px',
-                        height: '76px',
-                        background: activeAccent.bright,
-                        borderRadius: '999px',
-                        transform: 'translateY(-36px)',
-                        boxShadow: `0 0 12px ${activeAccent.primary}`,
-                      }}
-                    />
+                    <svg
+                      width="44"
+                      height="170"
+                      viewBox="0 0 44 170"
+                      style={{ overflow: 'visible', filter: isAlignedWithQibla ? 'drop-shadow(0 0 10px rgba(74,222,128,0.8))' : `drop-shadow(0 0 10px ${activeAccent.primary})` }}
+                    >
+                      {/* Forward needle pointing to Qibla */}
+                      <polygon
+                        points="22,8 30,85 22,74 14,85"
+                        fill={isAlignedWithQibla ? '#4ade80' : activeAccent.bright}
+                      />
+                      {/* Tail needle */}
+                      <polygon
+                        points="22,158 28,85 22,94 16,85"
+                        fill="rgba(148,163,184,0.35)"
+                      />
+                      {/* Kaaba badge at tip */}
+                      <rect
+                        x="15"
+                        y="-2"
+                        width="14"
+                        height="14"
+                        rx="3"
+                        fill="#0f172a"
+                        stroke={isAlignedWithQibla ? '#4ade80' : '#fbbf24'}
+                        strokeWidth="1.8"
+                      />
+                      <line
+                        x1="16"
+                        y1="3"
+                        x2="28"
+                        y2="3"
+                        stroke={isAlignedWithQibla ? '#4ade80' : '#fbbf24'}
+                        strokeWidth="1.6"
+                      />
+                    </svg>
                   </div>
+
+                  {/* Center Pivot Hub */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      width: '18px',
+                      height: '18px',
+                      borderRadius: '50%',
+                      background: isAlignedWithQibla ? '#22c55e' : activeAccent.primary,
+                      border: '3px solid #090d16',
+                      boxShadow: '0 0 10px rgba(0,0,0,0.6)',
+                    }}
+                  />
                 </div>
 
                 <div style={{ textAlign: 'center', fontSize: '13px', color: '#e2e8f0' }}>
-                  Qibla angle: <strong>{Math.round(qiblaBearing)}°</strong> from true North
+                  {isAlignedWithQibla ? (
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#4ade80', marginBottom: '2px' }}>
+                      Aligned with Qibla
+                    </div>
+                  ) : null}
+                  Qibla bearing: <strong>{Math.round(qiblaBearing)}°</strong> from true North
                   <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
                     {deviceHeading === null
                       ? 'Static bearing shown. Enable live compass on mobile.'
@@ -3202,8 +3465,8 @@ export default function App() {
                     onClick={enableCompass}
                     style={{
                       ...touchBtnBase,
-                      padding: '0 16px',
-                      borderRadius: '11px',
+                      padding: '0 18px',
+                      borderRadius: '12px',
                       border: 'none',
                       background: activeAccent.primary,
                       color: activeAccent.ink,
