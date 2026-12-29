@@ -637,6 +637,7 @@ export default function App() {
   const [deviceHeading, setDeviceHeading] = useState<number | null>(null);
   const [compassError, setCompassError] = useState('');
   const [compassActive, setCompassActive] = useState(false);
+  const smoothedHeadingRef = useRef<number | null>(null);
 
   const [locationConfig, setLocationConfig] = useState<SavedLocation>(() => {
     try {
@@ -837,19 +838,67 @@ export default function App() {
   }, [selectedCircleId]);
 
   useEffect(() => {
-    if (!compassActive) return;
-    const handler = (event: DeviceOrientationEvent) => {
+    if (!compassActive) {
+      smoothedHeadingRef.current = null;
+      return;
+    }
+
+    const pushHeading = (rawHeading: number) => {
+      const normalized = ((rawHeading % 360) + 360) % 360;
+      const prev = smoothedHeadingRef.current;
+
+      if (prev === null) {
+        smoothedHeadingRef.current = normalized;
+        setDeviceHeading(normalized);
+        return;
+      }
+
+      // Shortest signed delta in [-180, 180] prevents 359° -> 1° spin-around
+      let delta = normalized - prev;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+
+      // Ignore tiny sensor chatter (< 1.5°), smooth larger turns
+      if (Math.abs(delta) < 1.5) return;
+
+      const alpha = Math.abs(delta) > 45 ? 0.45 : 0.25;
+      const next = prev + delta * alpha;
+      smoothedHeadingRef.current = next;
+      setDeviceHeading(((next % 360) + 360) % 360);
+    };
+
+    let sawAbsolute = false;
+
+    const handleOrientation = (event: DeviceOrientationEvent, isAbsoluteEvent: boolean) => {
       const webkitHeading = (
         event as DeviceOrientationEvent & { webkitCompassHeading?: number }
       ).webkitCompassHeading;
+
       if (typeof webkitHeading === 'number' && !Number.isNaN(webkitHeading)) {
-        setDeviceHeading(webkitHeading);
-      } else if (typeof event.alpha === 'number') {
-        setDeviceHeading((360 - event.alpha) % 360);
+        pushHeading(webkitHeading);
+        return;
+      }
+
+      if (typeof event.alpha !== 'number' || Number.isNaN(event.alpha)) return;
+
+      if (isAbsoluteEvent) {
+        sawAbsolute = true;
+        pushHeading((360 - event.alpha) % 360);
+      } else if (!sawAbsolute) {
+        pushHeading((360 - event.alpha) % 360);
       }
     };
-    window.addEventListener('deviceorientation', handler, true);
-    return () => window.removeEventListener('deviceorientation', handler, true);
+
+    const onAbs = (e: Event) => handleOrientation(e as DeviceOrientationEvent, true);
+    const onRel = (e: Event) => handleOrientation(e as DeviceOrientationEvent, false);
+
+    window.addEventListener('deviceorientationabsolute', onAbs, true);
+    window.addEventListener('deviceorientation', onRel, true);
+
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', onAbs, true);
+      window.removeEventListener('deviceorientation', onRel, true);
+    };
   }, [compassActive]);
 
   useEffect(() => {
@@ -3321,7 +3370,7 @@ export default function App() {
                       inset: 0,
                       transformOrigin: '50% 50%',
                       transform: `rotate(${deviceHeading === null ? 0 : -deviceHeading}deg)`,
-                      transition: 'transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)',
+                      transition: 'transform 0.09s linear',
                       pointerEvents: 'none',
                     }}
                   >
