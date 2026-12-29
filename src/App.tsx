@@ -708,6 +708,8 @@ export default function App() {
   // History state
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [circleHistory, setCircleHistory] = useState<CircleDayHistory[]>([]);
+  const [expandedHistoryMonths, setExpandedHistoryMonths] = useState<Record<string, boolean>>({});
+  const [showAllHistoryRows, setShowAllHistoryRows] = useState(false);
 
   const notifiedRef = useRef<Set<string>>(new Set());
   const seenNudgeIdsRef = useRef<Set<string>>(new Set());
