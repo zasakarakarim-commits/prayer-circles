@@ -29,6 +29,7 @@ type MemberProgress = {
   user_id: string;
   display_name: string;
   completed: Record<PrayerKey, boolean>;
+  traveller_mode: boolean;
 };
 
 type DayHistory = {
@@ -43,6 +44,7 @@ type CircleDayHistory = {
     display_name: string;
     count: number;
     completed: Record<PrayerKey, boolean>;
+    traveller_mode: boolean;
   }[];
 };
 
@@ -268,7 +270,7 @@ export default function App() {
   });
 
   const [travellerMode, setTravellerMode] = useState<boolean>(() => {
-    return localStorage.getItem('prayer-traveller-mode') === 'true';
+    return localStorage.getItem(`prayer-traveller-mode-${getLocalDateKey(new Date())}`) === 'true';
   });
 
   const [locationConfig, setLocationConfig] = useState<SavedLocation>(() => {
@@ -349,8 +351,23 @@ export default function App() {
     localStorage.setItem('prayer-circle-before-end-mins', String(circleBeforeEndMins));
   }, [circleBeforeEndMins]);
   useEffect(() => {
-    localStorage.setItem('prayer-traveller-mode', String(travellerMode));
-  }, [travellerMode]);
+    localStorage.setItem(`prayer-traveller-mode-${todayKey}`, String(travellerMode));
+    if (!session?.user) return;
+    (async () => {
+      await supabase.from('traveller_days').upsert(
+        {
+          user_id: session.user.id,
+          prayer_date: todayKey,
+          enabled: travellerMode,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,prayer_date' }
+      );
+      if (selectedCircleId) {
+        loadCircleMembers(selectedCircleId);
+      }
+    })();
+  }, [travellerMode, todayKey, session?.user?.id]);
   useEffect(() => {
     localStorage.setItem('prayer-location', JSON.stringify(locationConfig));
   }, [locationConfig]);
@@ -358,11 +375,12 @@ export default function App() {
     localStorage.setItem('prayer-method', method);
   }, [method]);
 
-  // Reset checkmarks automatically when midnight rolls over into a new day
+  // Reset checkmarks and Traveller Mode automatically when midnight rolls over into a new day
   useEffect(() => {
     const saved = localStorage.getItem(storageKey);
     setChecked(saved ? JSON.parse(saved) : emptyChecks());
-  }, [storageKey]);
+    setTravellerMode(localStorage.getItem(`prayer-traveller-mode-${todayKey}`) === 'true');
+  }, [storageKey, todayKey]);
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(checked));
@@ -454,7 +472,12 @@ export default function App() {
         const thresholdMs = circleBeforeEndMins * 60_000;
         if (remainingMs > 0 && remainingMs <= thresholdMs) {
           const pendingNames = members
-            .filter((m) => m.user_id !== session?.user?.id && !m.completed[p.key])
+            .filter(
+              (m) =>
+                m.user_id !== session?.user?.id &&
+                !m.completed[p.key] &&
+                !m.traveller_mode
+            )
             .map((m) => m.display_name);
 
           if (pendingNames.length > 0) {
@@ -554,17 +577,26 @@ export default function App() {
       return;
     }
 
-    const [{ data: profiles }, { data: logs }] = await Promise.all([
+    const [{ data: profiles }, { data: logs }, { data: travellerRows }] = await Promise.all([
       supabase.from('profiles').select('id, display_name').in('id', userIds),
       supabase
         .from('prayer_logs')
         .select('user_id, prayer_date, prayer_name, status')
         .in('user_id', userIds)
         .order('prayer_date', { ascending: false }),
+      supabase
+        .from('traveller_days')
+        .select('user_id, prayer_date, enabled')
+        .in('user_id', userIds),
     ]);
 
     const nameMap = new Map<string, string>();
     for (const p of profiles ?? []) nameMap.set(p.id, p.display_name || 'Member');
+
+    const travellerMap = new Map<string, boolean>();
+    for (const t of travellerRows ?? []) {
+      travellerMap.set(`${t.user_id}:${t.prayer_date}`, Boolean(t.enabled));
+    }
 
     const dateSet = new Set<string>([todayKey]);
     const dataMap = new Map<string, Map<string, Record<PrayerKey, boolean>>>();
@@ -592,11 +624,16 @@ export default function App() {
         date,
         members: userIds.map((uid) => {
           const completed = byUser?.get(uid) ?? emptyChecks();
+          const isTraveller =
+            uid === session?.user?.id && date === todayKey
+              ? travellerMode
+              : Boolean(travellerMap.get(`${uid}:${date}`));
           return {
             user_id: uid,
             display_name: nameMap.get(uid) || 'Member',
             count: Object.values(completed).filter(Boolean).length,
             completed,
+            traveller_mode: isTraveller,
           };
         }),
       };
@@ -613,11 +650,19 @@ export default function App() {
     const userId = session.user.id;
 
     (async () => {
-      const { data } = await supabase
-        .from('prayer_logs')
-        .select('prayer_name, status')
-        .eq('user_id', userId)
-        .eq('prayer_date', todayKey);
+      const [{ data }, { data: travellerRow }] = await Promise.all([
+        supabase
+          .from('prayer_logs')
+          .select('prayer_name, status')
+          .eq('user_id', userId)
+          .eq('prayer_date', todayKey),
+        supabase
+          .from('traveller_days')
+          .select('enabled')
+          .eq('user_id', userId)
+          .eq('prayer_date', todayKey)
+          .maybeSingle(),
+      ]);
 
       const next = emptyChecks();
       for (const row of data ?? []) {
@@ -626,6 +671,9 @@ export default function App() {
         }
       }
       setChecked(next);
+      if (travellerRow) {
+        setTravellerMode(Boolean(travellerRow.enabled));
+      }
     })();
 
     loadCircles(userId);
@@ -639,7 +687,7 @@ export default function App() {
         loadCircleHistory(selectedCircleId);
       }
     }
-  }, [tab, historyScope, selectedCircleId, checked, todayKey]);
+  }, [tab, historyScope, selectedCircleId, checked, travellerMode, todayKey]);
 
   useEffect(() => {
     if (!selectedCircleId) {
@@ -651,7 +699,7 @@ export default function App() {
     if (tab === 'history' && historyScope === 'circle') {
       loadCircleHistory(selectedCircleId);
     }
-  }, [selectedCircleId, todayKey, checked]);
+  }, [selectedCircleId, todayKey, checked, travellerMode]);
 
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
@@ -876,17 +924,25 @@ export default function App() {
       return;
     }
 
-    const [{ data: profiles }, { data: logs }] = await Promise.all([
+    const [{ data: profiles }, { data: logs }, { data: travellerRows }] = await Promise.all([
       supabase.from('profiles').select('id, display_name').in('id', userIds),
       supabase
         .from('prayer_logs')
         .select('user_id, prayer_name, status')
         .in('user_id', userIds)
         .eq('prayer_date', todayKey),
+      supabase
+        .from('traveller_days')
+        .select('user_id, enabled')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
     ]);
 
     const nameMap = new Map<string, string>();
     for (const p of profiles ?? []) nameMap.set(p.id, p.display_name);
+
+    const travellerMap = new Map<string, boolean>();
+    for (const t of travellerRows ?? []) travellerMap.set(t.user_id, Boolean(t.enabled));
 
     const progressMap = new Map<string, Record<PrayerKey, boolean>>();
     for (const uid of userIds) progressMap.set(uid, emptyChecks());
@@ -903,13 +959,15 @@ export default function App() {
         user_id: uid,
         display_name: nameMap.get(uid) || 'Member',
         completed: progressMap.get(uid) ?? emptyChecks(),
+        traveller_mode:
+          uid === session?.user?.id ? travellerMode : Boolean(travellerMap.get(uid)),
       }))
     );
   };
 
   useEffect(() => {
     if (!session?.user) return;
-    const channel = supabase
+    const logsChannel = supabase
       .channel('prayer-logs-live')
       .on(
         'postgres_changes',
@@ -928,8 +986,25 @@ export default function App() {
       )
       .subscribe();
 
+    const travellerChannel = supabase
+      .channel('traveller-days-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'traveller_days' },
+        () => {
+          if (selectedCircleId) {
+            loadCircleMembers(selectedCircleId);
+            if (tab === 'history' && historyScope === 'circle') {
+              loadCircleHistory(selectedCircleId);
+            }
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
-      supabase.removeChannel(channel);
+      supabase.removeChannel(logsChannel);
+      supabase.removeChannel(travellerChannel);
     };
   }, [session?.user?.id, selectedCircleId, todayKey, tab, historyScope]);
 
@@ -1208,7 +1283,7 @@ export default function App() {
               <div>
                 <div style={{ fontSize: '13px', fontWeight: 600 }}>Traveller Mode</div>
                 <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                  Check off upcoming prayers before their time starts
+                  Check off upcoming prayers &amp; skip red missed marks for today
                 </div>
               </div>
               <button
@@ -1832,6 +1907,7 @@ export default function App() {
                             </span>
                             <span style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {m.display_name}
+                              {m.traveller_mode ? ' · Traveller' : ''}
                             </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -2061,13 +2137,19 @@ export default function App() {
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
                                 const prayerPassed = prayerTime.getTime() < now.getTime();
-                                const isMissed = !memberDone && prayerPassed;
+                                const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
 
                                 return (
                                   <span
                                     key={m.user_id}
                                     title={`${m.display_name}: ${
-                                      memberDone ? 'Prayed' : isMissed ? 'Missed' : 'Not yet'
+                                      memberDone
+                                        ? 'Prayed'
+                                        : m.traveller_mode
+                                        ? 'Traveller Mode (no missed mark)'
+                                        : isMissed
+                                        ? 'Missed'
+                                        : 'Not yet'
                                     }`}
                                     style={{
                                       width: '19px',
@@ -2081,7 +2163,7 @@ export default function App() {
                                       background: memberDone
                                         ? activeAccent.primary
                                         : isMissed
-                                        ? 'rgba(239,68,68,0.25)'
+                                        ? 'rgba(239,68,68,0.28)'
                                         : 'rgba(51,65,85,0.75)',
                                       color: memberDone
                                         ? activeAccent.ink
@@ -2248,84 +2330,110 @@ export default function App() {
                 <div style={{ fontSize: '12px', color: '#94a3b8' }}>
                   Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
                 </div>
-                {circleHistory.map((day) => (
-                  <div
-                    key={day.date}
-                    style={{
-                      padding: '11px 12px',
-                      borderRadius: '13px',
-                      background:
-                        day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                      border:
-                        day.date === todayKey
-                          ? `1px solid ${activeAccent.tintBorder}`
-                          : '1px solid transparent',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {day.members.map((m) => (
-                        <div
-                          key={m.user_id}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: '8px',
-                            fontSize: '12px',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-                            <span
+                {circleHistory.map((day) => {
+                  const isPastDay = day.date < todayKey;
+                  return (
+                    <div
+                      key={day.date}
+                      style={{
+                        padding: '11px 12px',
+                        borderRadius: '13px',
+                        background:
+                          day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                        border:
+                          day.date === todayKey
+                            ? `1px solid ${activeAccent.tintBorder}`
+                            : '1px solid transparent',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
+                        <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {day.members.map((m) => {
+                          const missedPastDay =
+                            isPastDay && m.count < 5 && !m.traveller_mode;
+                          return (
+                            <div
+                              key={m.user_id}
                               style={{
-                                width: '21px',
-                                height: '21px',
-                                borderRadius: '50%',
-                                background: m.count === 5 ? activeAccent.primary : '#334155',
-                                color: m.count === 5 ? activeAccent.ink : '#e2e8f0',
-                                display: 'inline-flex',
+                                display: 'flex',
+                                justifyContent: 'space-between',
                                 alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: '10px',
-                                fontWeight: 700,
-                                flexShrink: 0,
+                                gap: '8px',
+                                fontSize: '12px',
                               }}
                             >
-                              {getInitial(m.display_name)}
-                            </span>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {m.display_name}
-                            </span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                            <div style={{ display: 'flex', gap: '3px' }}>
-                              {PRAYERS.map(({ key }) => (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
                                 <span
-                                  key={key}
                                   style={{
-                                    width: '8px',
-                                    height: '8px',
+                                    width: '21px',
+                                    height: '21px',
                                     borderRadius: '50%',
-                                    background: m.completed[key] ? activeAccent.primary : '#334155',
+                                    background:
+                                      m.count === 5
+                                        ? activeAccent.primary
+                                        : missedPastDay
+                                        ? 'rgba(239,68,68,0.28)'
+                                        : '#334155',
+                                    color:
+                                      m.count === 5
+                                        ? activeAccent.ink
+                                        : missedPastDay
+                                        ? '#fca5a5'
+                                        : '#e2e8f0',
+                                    border: missedPastDay
+                                      ? '1px solid #ef4444'
+                                      : 'none',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    flexShrink: 0,
                                   }}
-                                />
-                              ))}
+                                >
+                                  {getInitial(m.display_name)}
+                                </span>
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {m.display_name}
+                                  {m.traveller_mode ? ' · Traveller' : ''}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                <div style={{ display: 'flex', gap: '3px' }}>
+                                  {PRAYERS.map(({ key }) => (
+                                    <span
+                                      key={key}
+                                      style={{
+                                        width: '8px',
+                                        height: '8px',
+                                        borderRadius: '50%',
+                                        background: m.completed[key] ? activeAccent.primary : '#334155',
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                                <span
+                                  style={{
+                                    color: missedPastDay ? '#fca5a5' : activeAccent.softText,
+                                    fontVariantNumeric: 'tabular-nums',
+                                  }}
+                                >
+                                  {m.count}/5
+                                </span>
+                              </div>
                             </div>
-                            <span style={{ color: activeAccent.softText, fontVariantNumeric: 'tabular-nums' }}>
-                              {m.count}/5
-                            </span>
-                          </div>
-                        </div>
-                      ))}
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
