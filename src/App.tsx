@@ -25,11 +25,18 @@ type CircleInfo = {
   created_by: string;
 };
 
+type MemberSchedule = {
+  method: MethodKey;
+  lat: number;
+  lng: number;
+};
+
 type MemberProgress = {
   user_id: string;
   display_name: string;
   completed: Record<PrayerKey, boolean>;
   traveller_mode: boolean;
+  schedule?: MemberSchedule;
 };
 
 type DayHistory = {
@@ -208,6 +215,25 @@ function getInitial(name: string): string {
   return trimmed ? trimmed[0].toUpperCase() : '?';
 }
 
+function getPrayerEndTimesForSchedule(
+  schedule: MemberSchedule,
+  refDate: Date
+): Record<PrayerKey, Date> {
+  const validMethod: MethodKey = METHODS[schedule.method] ? schedule.method : 'Turkey';
+  const coords = new Coordinates(schedule.lat, schedule.lng);
+  const todayTimes = new PrayerTimes(coords, refDate, METHODS[validMethod].create());
+  const tomorrow = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate() + 1);
+  const tomorrowTimes = new PrayerTimes(coords, tomorrow, METHODS[validMethod].create());
+
+  return {
+    fajr: todayTimes.sunrise,
+    dhuhr: todayTimes.asr,
+    asr: todayTimes.maghrib,
+    maghrib: todayTimes.isha,
+    isha: tomorrowTimes.fajr,
+  };
+}
+
 const DEFAULT_LOCATION: SavedLocation = {
   mode: 'gps',
   label: 'The Hague (default)',
@@ -356,6 +382,7 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('prayer-notify-missed', String(notifyCircleMissed));
   }, [notifyCircleMissed]);
+
   useEffect(() => {
     localStorage.setItem(`prayer-traveller-mode-${todayKey}`, String(travellerMode));
     if (!session?.user) return;
@@ -374,12 +401,35 @@ export default function App() {
       }
     })();
   }, [travellerMode, todayKey, session?.user?.id]);
+
   useEffect(() => {
     localStorage.setItem('prayer-location', JSON.stringify(locationConfig));
   }, [locationConfig]);
+
   useEffect(() => {
     localStorage.setItem('prayer-method', method);
   }, [method]);
+
+  // Sync user's daily schedule (method + coordinates) for per-member circle notifications
+  useEffect(() => {
+    if (!session?.user) return;
+    (async () => {
+      await supabase.from('prayer_schedules').upsert(
+        {
+          user_id: session.user.id,
+          prayer_date: todayKey,
+          method,
+          lat: locationConfig.lat,
+          lng: locationConfig.lng,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,prayer_date' }
+      );
+      if (selectedCircleId) {
+        loadCircleMembers(selectedCircleId);
+      }
+    })();
+  }, [method, locationConfig.lat, locationConfig.lng, todayKey, session?.user?.id]);
 
   // Reset checkmarks and Traveller Mode automatically when midnight rolls over into a new day
   useEffect(() => {
@@ -429,7 +479,7 @@ export default function App() {
     [times, tomorrowTimes]
   );
 
-  // Client-side notifications (prayer start, self reminder, circle reminder, missed prayer)
+  // Client-side notifications (self uses your schedule; circle uses each member's schedule)
   useEffect(() => {
     if (!notificationsEnabled || typeof Notification === 'undefined') return;
     if (Notification.permission !== 'granted') return;
@@ -440,6 +490,12 @@ export default function App() {
       } catch {
         // ignore restricted browsers
       }
+    };
+
+    const fallbackSchedule: MemberSchedule = {
+      method,
+      lat: locationConfig.lat,
+      lng: locationConfig.lng,
     };
 
     for (const p of PRAYERS) {
@@ -476,38 +532,44 @@ export default function App() {
 
       if (notifyCircleBeforeEnd && circleBeforeEndMins > 0 && members.length > 0) {
         const thresholdMs = circleBeforeEndMins * 60_000;
-        if (remainingMs > 0 && remainingMs <= thresholdMs) {
-          const pendingNames = members
-            .filter(
-              (m) =>
-                m.user_id !== session?.user?.id &&
-                !m.completed[p.key] &&
-                !m.traveller_mode
-            )
-            .map((m) => m.display_name);
-
-          if (pendingNames.length > 0) {
-            const key = `${todayKey}-circle-end-${p.key}-${circleBeforeEndMins}`;
-            if (!notifiedRef.current.has(key)) {
-              notifiedRef.current.add(key);
-              const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
-              sendNotification(
-                `Circle reminder: ${p.label}`,
-                `${pendingNames.join(', ')} haven't checked off ${p.label} yet (${minsLeft} min left).`
-              );
+        const pendingNames = members
+          .filter((m) => {
+            if (m.user_id === session?.user?.id || m.completed[p.key] || m.traveller_mode) {
+              return false;
             }
+            const memberEnd = getPrayerEndTimesForSchedule(
+              m.schedule ?? fallbackSchedule,
+              now
+            )[p.key];
+            const rem = memberEnd.getTime() - now.getTime();
+            return rem > 0 && rem <= thresholdMs;
+          })
+          .map((m) => m.display_name);
+
+        if (pendingNames.length > 0) {
+          const key = `${todayKey}-circle-end-${p.key}-${circleBeforeEndMins}`;
+          if (!notifiedRef.current.has(key)) {
+            notifiedRef.current.add(key);
+            sendNotification(
+              `Circle reminder: ${p.label}`,
+              `${pendingNames.join(', ')} haven't checked off ${p.label} yet (≤${circleBeforeEndMins} min left on their schedule).`
+            );
           }
         }
       }
 
-      if (notifyCircleMissed && now.getTime() >= endTime.getTime() && members.length > 0) {
+      if (notifyCircleMissed && members.length > 0) {
         const missedNames = members
-          .filter(
-            (m) =>
-              m.user_id !== session?.user?.id &&
-              !m.completed[p.key] &&
-              !m.traveller_mode
-          )
+          .filter((m) => {
+            if (m.user_id === session?.user?.id || m.completed[p.key] || m.traveller_mode) {
+              return false;
+            }
+            const memberEnd = getPrayerEndTimesForSchedule(
+              m.schedule ?? fallbackSchedule,
+              now
+            )[p.key];
+            return now.getTime() >= memberEnd.getTime();
+          })
           .map((m) => m.display_name);
 
         if (missedNames.length > 0) {
@@ -516,7 +578,7 @@ export default function App() {
             notifiedRef.current.add(key);
             sendNotification(
               `Missed ${p.label}`,
-              `${missedNames.join(', ')} missed ${p.label} before its window ended.`
+              `${missedNames.join(', ')} missed ${p.label} before their window ended.`
             );
           }
         }
@@ -526,6 +588,10 @@ export default function App() {
     now,
     times,
     prayerEndTimes,
+    method,
+    locationConfig.lat,
+    locationConfig.lng,
+    locationConfig.label,
     notificationsEnabled,
     notifyAtStart,
     notifySelfBeforeEnd,
@@ -537,7 +603,6 @@ export default function App() {
     members,
     session?.user?.id,
     todayKey,
-    locationConfig.label,
   ]);
 
   const loadLocalHistory = () => {
@@ -728,7 +793,7 @@ export default function App() {
     if (tab === 'history' && historyScope === 'circle') {
       loadCircleHistory(selectedCircleId);
     }
-  }, [selectedCircleId, todayKey, checked, travellerMode]);
+  }, [selectedCircleId, todayKey, checked, travellerMode, method, locationConfig.lat, locationConfig.lng]);
 
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
@@ -955,25 +1020,41 @@ export default function App() {
       return;
     }
 
-    const [{ data: profiles }, { data: logs }, { data: travellerRows }] = await Promise.all([
-      supabase.from('profiles').select('id, display_name').in('id', userIds),
-      supabase
-        .from('prayer_logs')
-        .select('user_id, prayer_name, status')
-        .in('user_id', userIds)
-        .eq('prayer_date', todayKey),
-      supabase
-        .from('traveller_days')
-        .select('user_id, enabled')
-        .in('user_id', userIds)
-        .eq('prayer_date', todayKey),
-    ]);
+    const [{ data: profiles }, { data: logs }, { data: travellerRows }, { data: scheduleRows }] =
+      await Promise.all([
+        supabase.from('profiles').select('id, display_name').in('id', userIds),
+        supabase
+          .from('prayer_logs')
+          .select('user_id, prayer_name, status')
+          .in('user_id', userIds)
+          .eq('prayer_date', todayKey),
+        supabase
+          .from('traveller_days')
+          .select('user_id, enabled')
+          .in('user_id', userIds)
+          .eq('prayer_date', todayKey),
+        supabase
+          .from('prayer_schedules')
+          .select('user_id, method, lat, lng')
+          .in('user_id', userIds)
+          .eq('prayer_date', todayKey),
+      ]);
 
     const nameMap = new Map<string, string>();
     for (const p of profiles ?? []) nameMap.set(p.id, p.display_name);
 
     const travellerMap = new Map<string, boolean>();
     for (const t of travellerRows ?? []) travellerMap.set(t.user_id, Boolean(t.enabled));
+
+    const scheduleMap = new Map<string, MemberSchedule>();
+    for (const s of scheduleRows ?? []) {
+      const mKey = (s.method in METHODS ? s.method : 'Turkey') as MethodKey;
+      scheduleMap.set(s.user_id, {
+        method: mKey,
+        lat: Number(s.lat),
+        lng: Number(s.lng),
+      });
+    }
 
     const progressMap = new Map<string, Record<PrayerKey, boolean>>();
     for (const uid of userIds) progressMap.set(uid, emptyChecks());
@@ -992,6 +1073,10 @@ export default function App() {
         completed: progressMap.get(uid) ?? emptyChecks(),
         traveller_mode:
           uid === session?.user?.id ? travellerMode : Boolean(travellerMap.get(uid)),
+        schedule:
+          uid === session?.user?.id
+            ? { method, lat: locationConfig.lat, lng: locationConfig.lng }
+            : scheduleMap.get(uid),
       }))
     );
   };
@@ -1033,9 +1118,23 @@ export default function App() {
       )
       .subscribe();
 
+    const scheduleChannel = supabase
+      .channel('prayer-schedules-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'prayer_schedules' },
+        () => {
+          if (selectedCircleId) {
+            loadCircleMembers(selectedCircleId);
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
       supabase.removeChannel(logsChannel);
       supabase.removeChannel(travellerChannel);
+      supabase.removeChannel(scheduleChannel);
     };
   }, [session?.user?.id, selectedCircleId, todayKey, tab, historyScope]);
 
@@ -1628,7 +1727,7 @@ export default function App() {
                           onChange={(e) => setCircleBeforeEndMins(Math.max(1, Number(e.target.value) || 1))}
                           style={miniNumberStyle}
                         />
-                        <span>min before window ends</span>
+                        <span>min before their window ends</span>
                       </div>
                     )}
                   </div>
@@ -2233,7 +2332,15 @@ export default function App() {
                             <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
-                                const prayerPassed = prayerTime.getTime() < now.getTime();
+                                const memberEnd = getPrayerEndTimesForSchedule(
+                                  m.schedule ?? {
+                                    method,
+                                    lat: locationConfig.lat,
+                                    lng: locationConfig.lng,
+                                  },
+                                  now
+                                )[key];
+                                const prayerPassed = now.getTime() >= memberEnd.getTime();
                                 const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
 
                                 return (
