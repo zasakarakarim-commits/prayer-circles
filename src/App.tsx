@@ -34,6 +34,7 @@ type MemberSchedule = {
 type MemberProgress = {
   user_id: string;
   display_name: string;
+  avatar_url?: string | null;
   completed: Record<PrayerKey, boolean>;
   traveller_mode: boolean;
   schedule?: MemberSchedule;
@@ -49,6 +50,7 @@ type CircleDayHistory = {
   members: {
     user_id: string;
     display_name: string;
+    avatar_url?: string | null;
     count: number;
     completed: Record<PrayerKey, boolean>;
     traveller_mode: boolean;
@@ -234,6 +236,60 @@ function getPrayerEndTimesForSchedule(
   };
 }
 
+function Avatar({
+  name,
+  src,
+  size,
+  bg,
+  color,
+  border,
+}: {
+  name: string;
+  src?: string | null;
+  size: number;
+  bg: string;
+  color: string;
+  border?: string;
+}) {
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        style={{
+          width: `${size}px`,
+          height: `${size}px`,
+          borderRadius: '50%',
+          objectFit: 'cover',
+          flexShrink: 0,
+          border: border || '1px solid rgba(255,255,255,0.2)',
+          display: 'inline-block',
+        }}
+      />
+    );
+  }
+  return (
+    <span
+      style={{
+        width: `${size}px`,
+        height: `${size}px`,
+        borderRadius: '50%',
+        background: bg,
+        color,
+        border: border || 'none',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: size <= 20 ? '10px' : '12px',
+        fontWeight: 700,
+        flexShrink: 0,
+      }}
+    >
+      {getInitial(name)}
+    </span>
+  );
+}
+
 const DEFAULT_LOCATION: SavedLocation = {
   mode: 'gps',
   label: 'The Hague (default)',
@@ -250,6 +306,12 @@ export default function App() {
   const [now, setNow] = useState(() => new Date());
   const todayKey = getLocalDateKey(now);
   const storageKey = `prayer-log-${todayKey}`;
+
+  // Profile picture
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => {
+    return localStorage.getItem('prayer-avatar-url');
+  });
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   // Appearance settings
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -410,7 +472,6 @@ export default function App() {
     localStorage.setItem('prayer-method', method);
   }, [method]);
 
-  // Sync user's daily schedule (method + coordinates) for per-member circle notifications
   useEffect(() => {
     if (!session?.user) return;
     (async () => {
@@ -431,7 +492,6 @@ export default function App() {
     })();
   }, [method, locationConfig.lat, locationConfig.lng, todayKey, session?.user?.id]);
 
-  // Reset checkmarks and Traveller Mode automatically when midnight rolls over into a new day
   useEffect(() => {
     const saved = localStorage.getItem(storageKey);
     setChecked(saved ? JSON.parse(saved) : emptyChecks());
@@ -605,6 +665,84 @@ export default function App() {
     todayKey,
   ]);
 
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSettingsNotice('');
+
+    if (!file.type.startsWith('image/')) {
+      setSettingsNotice('Please choose an image file.');
+      return;
+    }
+
+    if (!session?.user) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        setAvatarUrl(dataUrl);
+        localStorage.setItem('prayer-avatar-url', dataUrl);
+        setSettingsNotice('Profile picture saved locally. Sign in to sync with your circle.');
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    setUploadingAvatar(true);
+    try {
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `${session.user.id}/avatar.${ext || 'jpg'}`;
+      const { error: uploadErr } = await supabase.storage
+        .from('avatars')
+        .upload(path, file, { upsert: true, contentType: file.type });
+
+      if (uploadErr) {
+        setSettingsNotice(`Upload failed: ${uploadErr.message}`);
+        return;
+      }
+
+      const { data: pub } = supabase.storage.from('avatars').getPublicUrl(path);
+      const nextUrl = `${pub.publicUrl}?t=${Date.now()}`;
+
+      const { error: profErr } = await supabase.from('profiles').upsert({
+        id: session.user.id,
+        display_name: displayName.trim() || session.user.email?.split('@')[0] || 'Member',
+        avatar_url: nextUrl,
+        updated_at: new Date().toISOString(),
+      });
+
+      if (profErr) {
+        setSettingsNotice(`Profile update failed: ${profErr.message}`);
+        return;
+      }
+
+      setAvatarUrl(nextUrl);
+      localStorage.setItem('prayer-avatar-url', nextUrl);
+      setSettingsNotice('Profile picture updated!');
+      if (selectedCircleId) {
+        await loadCircleMembers(selectedCircleId);
+      }
+    } finally {
+      setUploadingAvatar(false);
+      e.target.value = '';
+    }
+  };
+
+  const removeAvatar = async () => {
+    setSettingsNotice('');
+    setAvatarUrl(null);
+    localStorage.removeItem('prayer-avatar-url');
+    if (session?.user) {
+      await supabase
+        .from('profiles')
+        .update({ avatar_url: null, updated_at: new Date().toISOString() })
+        .eq('id', session.user.id);
+      if (selectedCircleId) {
+        await loadCircleMembers(selectedCircleId);
+      }
+    }
+    setSettingsNotice('Profile picture removed.');
+  };
+
   const loadLocalHistory = () => {
     const map = new Map<string, Record<PrayerKey, boolean>>();
     for (let i = 0; i < localStorage.length; i++) {
@@ -672,7 +810,7 @@ export default function App() {
     }
 
     const [{ data: profiles }, { data: logs }, { data: travellerRows }] = await Promise.all([
-      supabase.from('profiles').select('id, display_name').in('id', userIds),
+      supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
       supabase
         .from('prayer_logs')
         .select('user_id, prayer_date, prayer_name, status')
@@ -684,8 +822,13 @@ export default function App() {
         .in('user_id', userIds),
     ]);
 
-    const nameMap = new Map<string, string>();
-    for (const p of profiles ?? []) nameMap.set(p.id, p.display_name || 'Member');
+    const profileMap = new Map<string, { display_name: string; avatar_url: string | null }>();
+    for (const p of profiles ?? []) {
+      profileMap.set(p.id, {
+        display_name: p.display_name || 'Member',
+        avatar_url: p.avatar_url ?? null,
+      });
+    }
 
     const travellerMap = new Map<string, boolean>();
     for (const t of travellerRows ?? []) {
@@ -722,9 +865,11 @@ export default function App() {
             uid === session?.user?.id && date === todayKey
               ? travellerMode
               : Boolean(travellerMap.get(`${uid}:${date}`));
+          const prof = profileMap.get(uid);
           return {
             user_id: uid,
-            display_name: nameMap.get(uid) || 'Member',
+            display_name: prof?.display_name || 'Member',
+            avatar_url: uid === session?.user?.id ? avatarUrl : prof?.avatar_url ?? null,
             count: Object.values(completed).filter(Boolean).length,
             completed,
             traveller_mode: isTraveller,
@@ -744,7 +889,7 @@ export default function App() {
     const userId = session.user.id;
 
     (async () => {
-      const [{ data }, { data: travellerRow }] = await Promise.all([
+      const [{ data }, { data: travellerRow }, { data: profileRow }] = await Promise.all([
         supabase
           .from('prayer_logs')
           .select('prayer_name, status')
@@ -755,6 +900,11 @@ export default function App() {
           .select('enabled')
           .eq('user_id', userId)
           .eq('prayer_date', todayKey)
+          .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('display_name, avatar_url')
+          .eq('id', userId)
           .maybeSingle(),
       ]);
 
@@ -767,6 +917,13 @@ export default function App() {
       setChecked(next);
       if (travellerRow) {
         setTravellerMode(Boolean(travellerRow.enabled));
+      }
+      if (profileRow) {
+        if (profileRow.display_name) setDisplayName(profileRow.display_name);
+        if (profileRow.avatar_url) {
+          setAvatarUrl(profileRow.avatar_url);
+          localStorage.setItem('prayer-avatar-url', profileRow.avatar_url);
+        }
       }
     })();
 
@@ -793,7 +950,7 @@ export default function App() {
     if (tab === 'history' && historyScope === 'circle') {
       loadCircleHistory(selectedCircleId);
     }
-  }, [selectedCircleId, todayKey, checked, travellerMode, method, locationConfig.lat, locationConfig.lng]);
+  }, [selectedCircleId, todayKey, checked, travellerMode, method, locationConfig.lat, locationConfig.lng, avatarUrl]);
 
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
@@ -967,6 +1124,7 @@ export default function App() {
         await supabase.from('profiles').upsert({
           id: data.user.id,
           display_name: chosenName,
+          avatar_url: avatarUrl,
           updated_at: new Date().toISOString(),
         });
       }
@@ -1022,7 +1180,7 @@ export default function App() {
 
     const [{ data: profiles }, { data: logs }, { data: travellerRows }, { data: scheduleRows }] =
       await Promise.all([
-        supabase.from('profiles').select('id, display_name').in('id', userIds),
+        supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
         supabase
           .from('prayer_logs')
           .select('user_id, prayer_name, status')
@@ -1040,8 +1198,13 @@ export default function App() {
           .eq('prayer_date', todayKey),
       ]);
 
-    const nameMap = new Map<string, string>();
-    for (const p of profiles ?? []) nameMap.set(p.id, p.display_name);
+    const profileMap = new Map<string, { display_name: string; avatar_url: string | null }>();
+    for (const p of profiles ?? []) {
+      profileMap.set(p.id, {
+        display_name: p.display_name || 'Member',
+        avatar_url: p.avatar_url ?? null,
+      });
+    }
 
     const travellerMap = new Map<string, boolean>();
     for (const t of travellerRows ?? []) travellerMap.set(t.user_id, Boolean(t.enabled));
@@ -1067,17 +1230,21 @@ export default function App() {
     }
 
     setMembers(
-      userIds.map((uid) => ({
-        user_id: uid,
-        display_name: nameMap.get(uid) || 'Member',
-        completed: progressMap.get(uid) ?? emptyChecks(),
-        traveller_mode:
-          uid === session?.user?.id ? travellerMode : Boolean(travellerMap.get(uid)),
-        schedule:
-          uid === session?.user?.id
-            ? { method, lat: locationConfig.lat, lng: locationConfig.lng }
-            : scheduleMap.get(uid),
-      }))
+      userIds.map((uid) => {
+        const prof = profileMap.get(uid);
+        return {
+          user_id: uid,
+          display_name: prof?.display_name || 'Member',
+          avatar_url: uid === session?.user?.id ? avatarUrl : prof?.avatar_url ?? null,
+          completed: progressMap.get(uid) ?? emptyChecks(),
+          traveller_mode:
+            uid === session?.user?.id ? travellerMode : Boolean(travellerMap.get(uid)),
+          schedule:
+            uid === session?.user?.id
+              ? { method, lat: locationConfig.lat, lng: locationConfig.lng }
+              : scheduleMap.get(uid),
+        };
+      })
     );
   };
 
@@ -1131,10 +1298,27 @@ export default function App() {
       )
       .subscribe();
 
+    const profilesChannel = supabase
+      .channel('profiles-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles' },
+        () => {
+          if (selectedCircleId) {
+            loadCircleMembers(selectedCircleId);
+            if (tab === 'history' && historyScope === 'circle') {
+              loadCircleHistory(selectedCircleId);
+            }
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
       supabase.removeChannel(logsChannel);
       supabase.removeChannel(travellerChannel);
       supabase.removeChannel(scheduleChannel);
+      supabase.removeChannel(profilesChannel);
     };
   }, [session?.user?.id, selectedCircleId, todayKey, tab, historyScope]);
 
@@ -1420,6 +1604,78 @@ export default function App() {
             }}
           >
             <strong style={{ fontSize: '15px' }}>Settings</strong>
+
+            {/* Profile Picture */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '12px',
+                borderRadius: '12px',
+                background: activeTheme.card,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                <Avatar
+                  name={displayName || session?.user?.email || 'Me'}
+                  src={avatarUrl}
+                  size={40}
+                  bg={activeAccent.primary}
+                  color={activeAccent.ink}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>Profile picture</div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                    {uploadingAvatar ? 'Uploading...' : 'Shown in circles & prayer rows'}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                <label
+                  style={{
+                    ...touchBtnBase,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    padding: '0 11px',
+                    borderRadius: '9px',
+                    background: activeAccent.tintBg,
+                    color: activeAccent.bright,
+                    border: `1px solid ${activeAccent.tintBorder}`,
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                >
+                  Change
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarChange}
+                    disabled={uploadingAvatar}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={removeAvatar}
+                    style={{
+                      ...touchBtnBase,
+                      padding: '0 9px',
+                      borderRadius: '9px',
+                      background: 'rgba(248,113,113,0.14)',
+                      color: '#f87171',
+                      border: '1px solid rgba(248,113,113,0.35)',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Traveller Mode */}
             <div
@@ -2084,23 +2340,13 @@ export default function App() {
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                            <span
-                              style={{
-                                width: '26px',
-                                height: '26px',
-                                borderRadius: '50%',
-                                background: activeAccent.primary,
-                                color: activeAccent.ink,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: '12px',
-                                fontWeight: 700,
-                                flexShrink: 0,
-                              }}
-                            >
-                              {getInitial(m.display_name)}
-                            </span>
+                            <Avatar
+                              name={m.display_name}
+                              src={m.avatar_url}
+                              size={28}
+                              bg={activeAccent.primary}
+                              color={activeAccent.ink}
+                            />
                             <span style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {m.display_name}
                               {m.traveller_mode ? ' · Traveller' : ''}
@@ -2329,7 +2575,7 @@ export default function App() {
                             </span>
                           )}
                           {members.length > 0 && (
-                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap', alignItems: 'center' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
                                 const memberEnd = getPrayerEndTimesForSchedule(
@@ -2356,32 +2602,35 @@ export default function App() {
                                         : 'Not yet'
                                     }`}
                                     style={{
-                                      width: '19px',
-                                      height: '19px',
-                                      borderRadius: '50%',
-                                      fontSize: '10px',
-                                      fontWeight: 700,
                                       display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      background: memberDone
-                                        ? activeAccent.primary
-                                        : isMissed
-                                        ? 'rgba(239,68,68,0.28)'
-                                        : 'rgba(51,65,85,0.75)',
-                                      color: memberDone
-                                        ? activeAccent.ink
-                                        : isMissed
-                                        ? '#fca5a5'
-                                        : '#94a3b8',
+                                      borderRadius: '50%',
+                                      padding: isMissed ? '1px' : 0,
                                       border: memberDone
-                                        ? `1px solid ${activeAccent.bright}`
+                                        ? `1.5px solid ${activeAccent.bright}`
                                         : isMissed
-                                        ? '1px solid #ef4444'
-                                        : '1px solid rgba(148,163,184,0.25)',
+                                        ? '1.5px solid #ef4444'
+                                        : '1.5px solid rgba(148,163,184,0.35)',
                                     }}
                                   >
-                                    {getInitial(m.display_name)}
+                                    <Avatar
+                                      name={m.display_name}
+                                      src={m.avatar_url}
+                                      size={19}
+                                      bg={
+                                        memberDone
+                                          ? activeAccent.primary
+                                          : isMissed
+                                          ? 'rgba(239,68,68,0.28)'
+                                          : 'rgba(51,65,85,0.75)'
+                                      }
+                                      color={
+                                        memberDone
+                                          ? activeAccent.ink
+                                          : isMissed
+                                          ? '#fca5a5'
+                                          : '#94a3b8'
+                                      }
+                                    />
                                   </span>
                                 );
                               })}
@@ -2575,33 +2824,30 @@ export default function App() {
                               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
                                 <span
                                   style={{
-                                    width: '21px',
-                                    height: '21px',
+                                    display: 'inline-flex',
                                     borderRadius: '50%',
-                                    background:
+                                    border: missedPastDay ? '1.5px solid #ef4444' : 'none',
+                                  }}
+                                >
+                                  <Avatar
+                                    name={m.display_name}
+                                    src={m.avatar_url}
+                                    size={22}
+                                    bg={
                                       m.count === 5
                                         ? activeAccent.primary
                                         : missedPastDay
                                         ? 'rgba(239,68,68,0.28)'
-                                        : '#334155',
-                                    color:
+                                        : '#334155'
+                                    }
+                                    color={
                                       m.count === 5
                                         ? activeAccent.ink
                                         : missedPastDay
                                         ? '#fca5a5'
-                                        : '#e2e8f0',
-                                    border: missedPastDay
-                                      ? '1px solid #ef4444'
-                                      : 'none',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: '10px',
-                                    fontWeight: 700,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {getInitial(m.display_name)}
+                                        : '#e2e8f0'
+                                    }
+                                  />
                                 </span>
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                   {m.display_name}
