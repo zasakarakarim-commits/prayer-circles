@@ -136,6 +136,24 @@ export default function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
     return localStorage.getItem('prayer-notifications') === 'true';
   });
+  const [notifyAtStart, setNotifyAtStart] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-notify-start') !== 'false';
+  });
+  const [notifySelfBeforeEnd, setNotifySelfBeforeEnd] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-notify-self-before-end') === 'true';
+  });
+  const [selfBeforeEndMins, setSelfBeforeEndMins] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('prayer-self-before-end-mins'));
+    return Number.isFinite(saved) && saved > 0 ? saved : 20;
+  });
+  const [notifyCircleBeforeEnd, setNotifyCircleBeforeEnd] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-notify-circle-before-end') === 'true';
+  });
+  const [circleBeforeEndMins, setCircleBeforeEndMins] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('prayer-circle-before-end-mins'));
+    return Number.isFinite(saved) && saved > 0 ? saved : 15;
+  });
+
   const [notificationStatus, setNotificationStatus] = useState<string>(() => {
     if (typeof Notification === 'undefined') return 'Not supported on this device';
     if (Notification.permission === 'granted') return 'Permission granted';
@@ -191,7 +209,7 @@ export default function App() {
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [circleHistory, setCircleHistory] = useState<CircleDayHistory[]>([]);
 
-  // Track notified prayers per day so we don't spam every second
+  // Track sent notifications per day so we don't spam every second
   const notifiedRef = useRef<Set<string>>(new Set());
 
   // Persist settings
@@ -202,6 +220,26 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('prayer-notifications', String(notificationsEnabled));
   }, [notificationsEnabled]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-notify-start', String(notifyAtStart));
+  }, [notifyAtStart]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-notify-self-before-end', String(notifySelfBeforeEnd));
+  }, [notifySelfBeforeEnd]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-self-before-end-mins', String(selfBeforeEndMins));
+  }, [selfBeforeEndMins]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-notify-circle-before-end', String(notifyCircleBeforeEnd));
+  }, [notifyCircleBeforeEnd]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-circle-before-end-mins', String(circleBeforeEndMins));
+  }, [circleBeforeEndMins]);
 
   useEffect(() => {
     localStorage.setItem('prayer-traveller-mode', String(travellerMode));
@@ -244,28 +282,109 @@ export default function App() {
     return new PrayerTimes(coordinates, now, params);
   }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
 
-  // Trigger prayer start notifications when enabled and permitted
+  const tomorrowTimes = useMemo(() => {
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
+    const params = METHODS[method].create();
+    return new PrayerTimes(coordinates, tomorrow, params);
+  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
+
+  const prayerEndTimes: Record<PrayerKey, Date> = useMemo(
+    () => ({
+      fajr: times.sunrise,
+      dhuhr: times.asr,
+      asr: times.maghrib,
+      maghrib: times.isha,
+      isha: tomorrowTimes.fajr,
+    }),
+    [times, tomorrowTimes]
+  );
+
+  // Trigger prayer start, self-reminder before window ends, and circle-reminder before window ends
   useEffect(() => {
     if (!notificationsEnabled || typeof Notification === 'undefined') return;
     if (Notification.permission !== 'granted') return;
 
+    const sendNotification = (title: string, body: string) => {
+      try {
+        new Notification(title, { body, icon: '/icon-192.png' });
+      } catch {
+        // ignore notification errors on restricted browsers
+      }
+    };
+
     for (const p of PRAYERS) {
-      const prayerTime = times[p.key];
-      const diffMs = now.getTime() - prayerTime.getTime();
-      const notifyKey = `${todayKey}-${p.key}`;
-      if (diffMs >= 0 && diffMs < 60_000 && !notifiedRef.current.has(notifyKey)) {
-        notifiedRef.current.add(notifyKey);
-        try {
-          new Notification(`${p.label} time`, {
-            body: `It's time for ${p.label} (${p.arabic}) in ${locationConfig.label}.`,
-            icon: '/icon-192.png',
-          });
-        } catch {
-          // ignore notification errors on restricted browsers
+      const startTime = times[p.key];
+      const endTime = prayerEndTimes[p.key];
+      const startDiffMs = now.getTime() - startTime.getTime();
+      const remainingMs = endTime.getTime() - now.getTime();
+
+      // 1. At prayer start
+      if (notifyAtStart && startDiffMs >= 0 && startDiffMs < 60_000) {
+        const key = `${todayKey}-start-${p.key}`;
+        if (!notifiedRef.current.has(key)) {
+          notifiedRef.current.add(key);
+          sendNotification(
+            `${p.label} time`,
+            `It's time for ${p.label} (${p.arabic}) in ${locationConfig.label}.`
+          );
+        }
+      }
+
+      // 2. Self reminder X minutes before prayer window ends
+      if (notifySelfBeforeEnd && !checked[p.key] && selfBeforeEndMins > 0) {
+        const thresholdMs = selfBeforeEndMins * 60_000;
+        if (remainingMs > 0 && remainingMs <= thresholdMs) {
+          const key = `${todayKey}-self-end-${p.key}-${selfBeforeEndMins}`;
+          if (!notifiedRef.current.has(key)) {
+            notifiedRef.current.add(key);
+            const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
+            sendNotification(
+              `${p.label} ending soon`,
+              `${minsLeft} min left before ${p.label} ends. Don't forget to pray and check it off!`
+            );
+          }
+        }
+      }
+
+      // 3. Circle members reminder X minutes before prayer window ends
+      if (notifyCircleBeforeEnd && circleBeforeEndMins > 0 && members.length > 0) {
+        const thresholdMs = circleBeforeEndMins * 60_000;
+        if (remainingMs > 0 && remainingMs <= thresholdMs) {
+          const pendingNames = members
+            .filter((m) => m.user_id !== session?.user?.id && !m.completed[p.key])
+            .map((m) => m.display_name);
+
+          if (pendingNames.length > 0) {
+            const key = `${todayKey}-circle-end-${p.key}-${circleBeforeEndMins}`;
+            if (!notifiedRef.current.has(key)) {
+              notifiedRef.current.add(key);
+              const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
+              sendNotification(
+                `Circle reminder: ${p.label}`,
+                `${pendingNames.join(', ')} haven't checked off ${p.label} yet (${minsLeft} min left).`
+              );
+            }
+          }
         }
       }
     }
-  }, [now, times, notificationsEnabled, todayKey, locationConfig.label]);
+  }, [
+    now,
+    times,
+    prayerEndTimes,
+    notificationsEnabled,
+    notifyAtStart,
+    notifySelfBeforeEnd,
+    selfBeforeEndMins,
+    notifyCircleBeforeEnd,
+    circleBeforeEndMins,
+    checked,
+    members,
+    session?.user?.id,
+    todayKey,
+    locationConfig.label,
+  ]);
 
   const loadLocalHistory = () => {
     const map = new Map<string, Record<PrayerKey, boolean>>();
@@ -492,7 +611,14 @@ export default function App() {
     e.preventDefault();
     const latNum = Number(customLat);
     const lngNum = Number(customLng);
-    if (Number.isNaN(latNum) || Number.isNaN(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+    if (
+      Number.isNaN(latNum) ||
+      Number.isNaN(lngNum) ||
+      latNum < -90 ||
+      latNum > 90 ||
+      lngNum < -180 ||
+      lngNum > 180
+    ) {
       setSettingsNotice('Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
       return;
     }
@@ -526,7 +652,9 @@ export default function App() {
         setNotificationsEnabled(true);
         setSettingsNotice('Prayer notifications enabled.');
       } else {
-        setNotificationStatus(perm === 'denied' ? 'Blocked in browser settings' : 'Permission not granted');
+        setNotificationStatus(
+          perm === 'denied' ? 'Blocked in browser settings' : 'Permission not granted'
+        );
         setSettingsNotice('Notification permission was not granted.');
       }
       return;
@@ -545,7 +673,9 @@ export default function App() {
   const togglePrayer = async (key: PrayerKey) => {
     const isFuture = times[key].getTime() > now.getTime();
     if (isFuture && !travellerMode && !checked[key]) {
-      setSettingsNotice(`${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`);
+      setSettingsNotice(
+        `${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`
+      );
       return;
     }
 
@@ -816,6 +946,17 @@ export default function App() {
     fontSize: '14px',
   };
 
+  const miniNumberStyle: React.CSSProperties = {
+    width: '62px',
+    background: '#0f172a',
+    color: '#f8fafc',
+    border: '1px solid #334155',
+    borderRadius: '8px',
+    padding: '4px 6px',
+    fontSize: '12px',
+    textAlign: 'center',
+  };
+
   return (
     <div
       style={{
@@ -828,9 +969,24 @@ export default function App() {
         justifyContent: 'center',
       }}
     >
-      <div style={{ width: '100%', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '420px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '16px',
+        }}
+      >
         {/* Header */}
-        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+        <header
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: '8px',
+          }}
+        >
           <div>
             <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 700, letterSpacing: '-0.02em' }}>
               Prayer Circles
@@ -850,7 +1006,9 @@ export default function App() {
               style={{
                 background: showCirclesPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
                 color: showCirclesPanel ? '#022c22' : '#e2e8f0',
-                border: showCirclesPanel ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.16)',
+                border: showCirclesPanel
+                  ? '1px solid #10b981'
+                  : '1px solid rgba(255,255,255,0.16)',
                 borderRadius: '10px',
                 padding: '7px 10px',
                 fontSize: '12px',
@@ -869,7 +1027,9 @@ export default function App() {
               style={{
                 background: showSettingsPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
                 color: showSettingsPanel ? '#022c22' : '#e2e8f0',
-                border: showSettingsPanel ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.16)',
+                border: showSettingsPanel
+                  ? '1px solid #10b981'
+                  : '1px solid rgba(255,255,255,0.16)',
                 borderRadius: '10px',
                 padding: '7px 10px',
                 fontSize: '12px',
@@ -964,35 +1124,147 @@ export default function App() {
             <div
               style={{
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                padding: '10px 12px',
+                flexDirection: 'column',
+                gap: '10px',
+                padding: '12px',
                 borderRadius: '12px',
                 background: 'rgba(255,255,255,0.04)',
               }}
             >
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 600 }}>Notifications</div>
-                <div style={{ fontSize: '11px', color: '#94a3b8' }}>{notificationStatus}</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>Notifications</div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8' }}>{notificationStatus}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleNotifications}
+                  style={{
+                    background: notificationsEnabled ? '#10b981' : '#1e293b',
+                    color: notificationsEnabled ? '#022c22' : '#cbd5e1',
+                    border: '1px solid rgba(255,255,255,0.15)',
+                    borderRadius: '999px',
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  {notificationsEnabled ? 'ON' : 'OFF'}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={toggleNotifications}
-                style={{
-                  background: notificationsEnabled ? '#10b981' : '#1e293b',
-                  color: notificationsEnabled ? '#022c22' : '#cbd5e1',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  borderRadius: '999px',
-                  padding: '6px 12px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                {notificationsEnabled ? 'ON' : 'OFF'}
-              </button>
+
+              {notificationsEnabled && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    paddingTop: '8px',
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                  }}
+                >
+                  {/* 1. At prayer start */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', color: '#e2e8f0' }}>When prayer starts</span>
+                    <button
+                      type="button"
+                      onClick={() => setNotifyAtStart((prev) => !prev)}
+                      style={{
+                        background: notifyAtStart ? '#10b981' : '#1e293b',
+                        color: notifyAtStart ? '#022c22' : '#cbd5e1',
+                        border: 'none',
+                        borderRadius: '999px',
+                        padding: '4px 10px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {notifyAtStart ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {/* 2. Before prayer window ends (self) */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>
+                        Remind me before prayer ends
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotifySelfBeforeEnd((prev) => !prev)}
+                        style={{
+                          background: notifySelfBeforeEnd ? '#10b981' : '#1e293b',
+                          color: notifySelfBeforeEnd ? '#022c22' : '#cbd5e1',
+                          border: 'none',
+                          borderRadius: '999px',
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {notifySelfBeforeEnd ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                    {notifySelfBeforeEnd && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: '#94a3b8' }}>
+                        <span>Notify</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={240}
+                          value={selfBeforeEndMins}
+                          onChange={(e) => setSelfBeforeEndMins(Math.max(1, Number(e.target.value) || 1))}
+                          style={miniNumberStyle}
+                        />
+                        <span>min before window ends</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Before prayer window ends (circle members) */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '12px', color: '#e2e8f0' }}>
+                        Remind if circle hasn't prayed
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotifyCircleBeforeEnd((prev) => !prev)}
+                        style={{
+                          background: notifyCircleBeforeEnd ? '#10b981' : '#1e293b',
+                          color: notifyCircleBeforeEnd ? '#022c22' : '#cbd5e1',
+                          border: 'none',
+                          borderRadius: '999px',
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {notifyCircleBeforeEnd ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                    {notifyCircleBeforeEnd && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: '#94a3b8' }}>
+                        <span>Notify</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={240}
+                          value={circleBeforeEndMins}
+                          onChange={(e) => setCircleBeforeEndMins(Math.max(1, Number(e.target.value) || 1))}
+                          style={miniNumberStyle}
+                        />
+                        <span>min before window ends</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Location: GPS or Custom */}
@@ -1171,13 +1443,25 @@ export default function App() {
                     cursor: 'pointer',
                   }}
                 >
-                  {authMode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
+                  {authMode === 'signin'
+                    ? 'Need an account? Sign up'
+                    : 'Already have an account? Sign in'}
                 </button>
-                {authMessage && <p style={{ margin: 0, fontSize: '13px', color: '#6ee7b7' }}>{authMessage}</p>}
+                {authMessage && (
+                  <p style={{ margin: 0, fontSize: '13px', color: '#6ee7b7' }}>{authMessage}</p>
+                )}
               </form>
             ) : (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: '12px',
+                    color: '#94a3b8',
+                  }}
+                >
                   <span>{session.user.email}</span>
                   <button
                     type="button"
@@ -1244,7 +1528,9 @@ export default function App() {
                   </button>
                 </form>
 
-                {circleMessage && <p style={{ margin: 0, fontSize: '12px', color: '#6ee7b7' }}>{circleMessage}</p>}
+                {circleMessage && (
+                  <p style={{ margin: 0, fontSize: '12px', color: '#6ee7b7' }}>{circleMessage}</p>
+                )}
 
                 {/* Circle Selector */}
                 {circles.length > 0 && (
@@ -1257,8 +1543,12 @@ export default function App() {
                         style={{
                           padding: '5px 11px',
                           borderRadius: '999px',
-                          border: selectedCircleId === c.id ? '1px solid #34d399' : '1px solid #334155',
-                          background: selectedCircleId === c.id ? 'rgba(16,185,129,0.2)' : '#111827',
+                          border:
+                            selectedCircleId === c.id
+                              ? '1px solid #34d399'
+                              : '1px solid #334155',
+                          background:
+                            selectedCircleId === c.id ? 'rgba(16,185,129,0.2)' : '#111827',
                           color: '#f8fafc',
                           fontSize: '12px',
                           cursor: 'pointer',
@@ -1273,7 +1563,14 @@ export default function App() {
                 {/* Active Circle Members */}
                 {selectedCircle && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '12px',
+                      }}
+                    >
                       <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
                       <span style={{ color: '#34d399', fontFamily: 'monospace' }}>
                         Code: {selectedCircle.invite_code}
@@ -1310,10 +1607,18 @@ export default function App() {
                             >
                               {getInitial(m.display_name)}
                             </span>
-                            <span style={{ fontSize: '13px', fontWeight: 600 }}>{m.display_name}</span>
+                            <span style={{ fontSize: '13px', fontWeight: 600 }}>
+                              {m.display_name}
+                            </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span style={{ fontSize: '12px', color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}>
+                            <span
+                              style={{
+                                fontSize: '12px',
+                                color: '#a7f3d0',
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
                               {count}/5
                             </span>
                             {selectedCircle.created_by === session?.user?.id &&
@@ -1401,7 +1706,14 @@ export default function App() {
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#a7f3d0' }}>
+                  <div
+                    style={{
+                      fontSize: '12px',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.08em',
+                      color: '#a7f3d0',
+                    }}
+                  >
                     {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
                   </div>
                   <div style={{ fontSize: '30px', fontWeight: 700, marginTop: '4px' }}>
@@ -1410,10 +1722,22 @@ export default function App() {
                 </div>
                 {nextPrayerInfo && (
                   <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '22px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    <div
+                      style={{
+                        fontSize: '22px',
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
                       {formatTime(nextPrayerInfo.time)}
                     </div>
-                    <div style={{ fontSize: '13px', color: '#6ee7b7', fontVariantNumeric: 'tabular-nums' }}>
+                    <div
+                      style={{
+                        fontSize: '13px',
+                        color: '#6ee7b7',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
                       in {nextPrayerInfo.countdown}
                     </div>
                   </div>
@@ -1421,11 +1745,26 @@ export default function App() {
               </div>
 
               <div style={{ marginTop: '18px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#cbd5e1', marginBottom: '6px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '12px',
+                    color: '#cbd5e1',
+                    marginBottom: '6px',
+                  }}
+                >
                   <span>Daily Progress</span>
                   <span>{completedCount} / 5 completed</span>
                 </div>
-                <div style={{ height: '8px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                <div
+                  style={{
+                    height: '8px',
+                    borderRadius: '999px',
+                    background: 'rgba(255,255,255,0.1)',
+                    overflow: 'hidden',
+                  }}
+                >
                   <div
                     style={{
                       width: `${progressPct}%`,
@@ -1440,7 +1779,15 @@ export default function App() {
             </div>
 
             {/* Method Selector */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '12px',
+                color: '#94a3b8',
+              }}
+            >
               <span>Calculation method</span>
               <select
                 value={method}
@@ -1522,15 +1869,34 @@ export default function App() {
                         ✓
                       </span>
                       <div style={{ textAlign: 'left' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
                           <span style={{ fontSize: '15px', fontWeight: 600 }}>{label}</span>
                           {isNext && !isDone && (
-                            <span style={{ fontSize: '10px', color: '#34d399', textTransform: 'uppercase' }}>
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                color: '#34d399',
+                                textTransform: 'uppercase',
+                              }}
+                            >
                               Next
                             </span>
                           )}
                           {isLocked && (
-                            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase' }}>
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                color: '#94a3b8',
+                                textTransform: 'uppercase',
+                              }}
+                            >
                               Upcoming
                             </span>
                           )}
@@ -1544,7 +1910,9 @@ export default function App() {
                                 return (
                                   <span
                                     key={m.user_id}
-                                    title={`${m.display_name}: ${memberDone ? 'Prayed' : isMissed ? 'Missed' : 'Not yet'}`}
+                                    title={`${m.display_name}: ${
+                                      memberDone ? 'Prayed' : isMissed ? 'Missed' : 'Not yet'
+                                    }`}
                                     style={{
                                       width: '18px',
                                       height: '18px',
@@ -1578,10 +1946,19 @@ export default function App() {
                             </div>
                           )}
                         </div>
-                        <div style={{ fontSize: '12px', color: '#94a3b8' }}>{arabic}</div>
+                        <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                          {arabic} · ends {formatTime(prayerEndTimes[key])}
+                        </div>
                       </div>
                     </div>
-                    <span style={{ fontSize: '15px', fontWeight: 600, color: isDone ? '#a7f3d0' : '#e2e8f0', fontVariantNumeric: 'tabular-nums' }}>
+                    <span
+                      style={{
+                        fontSize: '15px',
+                        fontWeight: 600,
+                        color: isDone ? '#a7f3d0' : '#e2e8f0',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
                       {formatTime(prayerTime)}
                     </span>
                   </button>
@@ -1677,7 +2054,9 @@ export default function App() {
                             padding: '10px 8px',
                             borderRadius: '10px',
                             background:
-                              day.date === todayKey ? 'rgba(16,185,129,0.12)' : 'rgba(15,23,42,0.8)',
+                              day.date === todayKey
+                                ? 'rgba(16,185,129,0.12)'
+                                : 'rgba(15,23,42,0.8)',
                             border:
                               day.date === todayKey
                                 ? '1px solid rgba(52,211,153,0.35)'
@@ -1731,7 +2110,8 @@ export default function App() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                  Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
+                  Showing history for{' '}
+                  <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
                 </div>
                 {circleHistory.map((day) => (
                   <div
@@ -1750,7 +2130,13 @@ export default function App() {
                       gap: '8px',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
                       <strong style={{ fontSize: '13px' }}>{formatDayLabel(day.date)}</strong>
                       <span style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</span>
                     </div>
@@ -1798,7 +2184,9 @@ export default function App() {
                                 />
                               ))}
                             </div>
-                            <span style={{ color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}>
+                            <span
+                              style={{ color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}
+                            >
                               {m.count}/5
                             </span>
                           </div>
