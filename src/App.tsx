@@ -838,17 +838,89 @@ export default function App() {
 
   useEffect(() => {
     if (!compassActive) return;
-    const handler = (event: DeviceOrientationEvent) => {
-      const webkitHeading = (event as DeviceOrientationEvent & { webkitCompassHeading?: number })
-        .webkitCompassHeading;
+
+    const computeCompassHeading = (alpha: number, beta: number, gamma: number) => {
+      const degToRad = Math.PI / 180;
+      const a = alpha * degToRad;
+      const b = beta * degToRad;
+      const g = gamma * degToRad;
+
+      const cA = Math.cos(a);
+      const sA = Math.sin(a);
+      const sB = Math.sin(b);
+      const cG = Math.cos(g);
+      const sG = Math.sin(g);
+
+      const rA = -cA * sG - sA * sB * cG;
+      const rB = -sA * sG + cA * sB * cG;
+
+      let heading = Math.atan2(rA, rB) * (180 / Math.PI);
+      if (heading < 0) heading += 360;
+      return heading;
+    };
+
+    const handleAbsolute = (event: DeviceOrientationEvent) => {
+      const webkitHeading = (
+        event as DeviceOrientationEvent & { webkitCompassHeading?: number }
+      ).webkitCompassHeading;
+
       if (typeof webkitHeading === 'number' && !Number.isNaN(webkitHeading)) {
         setDeviceHeading(webkitHeading);
-      } else if (typeof event.alpha === 'number') {
-        setDeviceHeading((360 - event.alpha) % 360);
+        return;
+      }
+
+      if (
+        event.alpha !== null &&
+        event.beta !== null &&
+        event.gamma !== null
+      ) {
+        setDeviceHeading(computeCompassHeading(event.alpha, event.beta, event.gamma));
       }
     };
-    window.addEventListener('deviceorientation', handler, true);
-    return () => window.removeEventListener('deviceorientation', handler, true);
+
+    const handleFallback = (event: DeviceOrientationEvent) => {
+      const webkitHeading = (
+        event as DeviceOrientationEvent & { webkitCompassHeading?: number }
+      ).webkitCompassHeading;
+
+      if (typeof webkitHeading === 'number' && !Number.isNaN(webkitHeading)) {
+        setDeviceHeading(webkitHeading);
+        return;
+      }
+
+      // Only trust deviceorientation on non-iOS if the browser explicitly marks it absolute
+      if (
+        event.absolute === true &&
+        event.alpha !== null &&
+        event.beta !== null &&
+        event.gamma !== null
+      ) {
+        setDeviceHeading(computeCompassHeading(event.alpha, event.beta, event.gamma));
+      }
+    };
+
+    const supportsAbsolute = 'ondeviceorientationabsolute' in window;
+    if (supportsAbsolute) {
+      window.addEventListener(
+        'deviceorientationabsolute',
+        handleAbsolute as EventListener,
+        true
+      );
+    } else {
+      window.addEventListener('deviceorientation', handleFallback, true);
+    }
+
+    return () => {
+      if (supportsAbsolute) {
+        window.removeEventListener(
+          'deviceorientationabsolute',
+          handleAbsolute as EventListener,
+          true
+        );
+      } else {
+        window.removeEventListener('deviceorientation', handleFallback, true);
+      }
+    };
   }, [compassActive]);
 
   useEffect(() => {
