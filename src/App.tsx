@@ -4486,7 +4486,7 @@ export default function App() {
                 >
                   <span>{checkingUpdate ? 'Checking for newest update...' : 'Check for newest update'}</span>
                   <span style={{ fontSize: '12px', color: activeAccent.softText }}>
-                    {apkUpdate ? apkUpdate.versionName : '?'}
+                    {apkUpdate ? apkUpdate.versionName : '\u21bb'}
                   </span>
                 </button>
                 {apkUpdate && (
