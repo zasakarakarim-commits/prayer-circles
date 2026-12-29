@@ -298,10 +298,10 @@ const PRAYER_LABELS: Record<PrayerNameLang, Record<PrayerKey, string>> = {
   },
   tr: {
     fajr: 'Sabah',
-    dhuhr: 'Ãƒâ€“Ã„Å¸len',
-    asr: 'Ã„°kindi',
-    maghrib: 'AkÃ…Å¸am',
-    isha: 'YatsÃ„±',
+    dhuhr: 'Öğlen',
+    asr: 'İkindi',
+    maghrib: 'Akşam',
+    isha: 'Yatsı',
   },
 };
 
@@ -3077,7 +3077,7 @@ export default function App() {
                             ? `${personalGoal.selectedPrayers.length} selected prayers`
                             : `${personalGoal.targetCount} prayers / day`}
                           {otherMembersWithGoals.length > 0
-                            ? ` Ã‚· ${otherMembersWithGoals.length} in circle`
+                            ? ` · ${otherMembersWithGoals.length} in circle`
                             : ''}
                         </div>
                       </div>
@@ -4187,7 +4187,7 @@ export default function App() {
                     {
                       key: 'prayer',
                       title: 'Prayer & Modes',
-                      subtitle: `${travellerMode ? 'Traveller ON' : 'Traveller OFF'} Ã‚· ${menstrualMode ? 'Cycle ON' : 'Cycle OFF'}`,
+                      subtitle: `${travellerMode ? 'Traveller ON' : 'Traveller OFF'} · ${menstrualMode ? 'Cycle ON' : 'Cycle OFF'}`,
                     },
                     {
                       key: 'notifications',
