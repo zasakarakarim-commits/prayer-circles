@@ -10,17 +10,23 @@ import { supabase } from './supabase';
 
 type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
 type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
-type TabKey = 'today' | 'circles';
+type TabKey = 'today' | 'circles' | 'history';
 
 type CircleInfo = {
   id: string;
   name: string;
   invite_code: string;
+  created_by: string;
 };
 
 type MemberProgress = {
   user_id: string;
   display_name: string;
+  completed: Record<PrayerKey, boolean>;
+};
+
+type DayHistory = {
+  date: string;
   completed: Record<PrayerKey, boolean>;
 };
 
@@ -59,16 +65,23 @@ const emptyChecks = (): Record<PrayerKey, boolean> => ({
   isha: false,
 });
 
+function getLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function makeInviteCode() {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
 }
 
 export default function App() {
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const storageKey = `prayer-log-${todayKey}`;
-
   const [tab, setTab] = useState<TabKey>('today');
   const [now, setNow] = useState(() => new Date());
+  const todayKey = getLocalDateKey(now);
+  const storageKey = `prayer-log-${todayKey}`;
+
   const [coords, setCoords] = useState({ lat: 52.0705, lng: 4.3007 });
   const [locationLabel, setLocationLabel] = useState('The Hague (default)');
   const [method, setMethod] = useState<MethodKey>(() => {
@@ -77,7 +90,7 @@ export default function App() {
   });
 
   const [checked, setChecked] = useState<Record<PrayerKey, boolean>>(() => {
-    const saved = localStorage.getItem(storageKey);
+    const saved = localStorage.getItem(`prayer-log-${getLocalDateKey(new Date())}`);
     return saved ? JSON.parse(saved) : emptyChecks();
   });
 
@@ -95,6 +108,15 @@ export default function App() {
   const [newCircleName, setNewCircleName] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [circleMessage, setCircleMessage] = useState('');
+
+  // History state
+  const [history, setHistory] = useState<DayHistory[]>([]);
+
+  // When a new day starts (midnight rollover), reset checkmarks to that new day's saved state (empty)
+  useEffect(() => {
+    const saved = localStorage.getItem(storageKey);
+    setChecked(saved ? JSON.parse(saved) : emptyChecks());
+  }, [storageKey]);
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(checked));
@@ -117,9 +139,67 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  // Sync today's logs from Supabase when signed in
+  const loadLocalHistory = () => {
+    const map = new Map<string, Record<PrayerKey, boolean>>();
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('prayer-log-')) {
+        const date = k.replace('prayer-log-', '');
+        try {
+          const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+          map.set(date, { ...emptyChecks(), ...parsed });
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    }
+    const rows: DayHistory[] = Array.from(map.entries())
+      .map(([date, completed]) => ({ date, completed }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    setHistory(rows);
+  };
+
+  const loadHistory = async () => {
+    if (!session?.user) {
+      loadLocalHistory();
+      return;
+    }
+
+    const { data } = await supabase
+      .from('prayer_logs')
+      .select('prayer_date, prayer_name, status')
+      .eq('user_id', session.user.id)
+      .order('prayer_date', { ascending: false });
+
+    const map = new Map<string, Record<PrayerKey, boolean>>();
+    for (const row of data ?? []) {
+      if (row.status !== 'prayed') continue;
+      if (!map.has(row.prayer_date)) {
+        map.set(row.prayer_date, emptyChecks());
+      }
+      const entry = map.get(row.prayer_date)!;
+      if (row.prayer_name in entry) {
+        entry[row.prayer_name as PrayerKey] = true;
+      }
+    }
+
+    // Ensure today is always visible in the history schedule
+    if (!map.has(todayKey)) {
+      map.set(todayKey, { ...checked });
+    }
+
+    const rows: DayHistory[] = Array.from(map.entries())
+      .map(([date, completed]) => ({ date, completed }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    setHistory(rows);
+  };
+
+  // Sync today's logs from Supabase when signed in (or when the day changes)
   useEffect(() => {
-    if (!session?.user) return;
+    if (!session?.user) {
+      loadLocalHistory();
+      return;
+    }
     const userId = session.user.id;
 
     (async () => {
@@ -129,19 +209,24 @@ export default function App() {
         .eq('user_id', userId)
         .eq('prayer_date', todayKey);
 
-      if (data && data.length > 0) {
-        const next = emptyChecks();
-        for (const row of data) {
-          if (row.status === 'prayed' && row.prayer_name in next) {
-            next[row.prayer_name as PrayerKey] = true;
-          }
+      const next = emptyChecks();
+      for (const row of data ?? []) {
+        if (row.status === 'prayed' && row.prayer_name in next) {
+          next[row.prayer_name as PrayerKey] = true;
         }
-        setChecked(next);
       }
+      setChecked(next);
     })();
 
     loadCircles(userId);
+    loadHistory();
   }, [session, todayKey]);
+
+  useEffect(() => {
+    if (tab === 'history') {
+      loadHistory();
+    }
+  }, [tab, checked, todayKey]);
 
   useEffect(() => {
     if (!selectedCircleId) {
@@ -178,6 +263,13 @@ export default function App() {
 
   const formatTime = (date: Date) =>
     date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const formatDayLabel = (dateStr: string) => {
+    if (dateStr === todayKey) return 'Today';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  };
 
   const useMyLocation = () => {
     if (!navigator.geolocation) return;
@@ -265,7 +357,7 @@ export default function App() {
 
     const { data: circleRows } = await supabase
       .from('circles')
-      .select('id, name, invite_code')
+      .select('id, name, invite_code, created_by')
       .in('id', ids);
 
     const list = (circleRows ?? []) as CircleInfo[];
@@ -331,6 +423,9 @@ export default function App() {
           if (selectedCircleId) {
             loadCircleMembers(selectedCircleId);
           }
+          if (tab === 'history') {
+            loadHistory();
+          }
         }
       )
       .subscribe();
@@ -338,7 +433,7 @@ export default function App() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [session?.user?.id, selectedCircleId, todayKey]);
+  }, [session?.user?.id, selectedCircleId, todayKey, tab]);
 
   const createCircle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -353,7 +448,7 @@ export default function App() {
         invite_code: code,
         created_by: session.user.id,
       })
-      .select('id, name, invite_code')
+      .select('id, name, invite_code, created_by')
       .single();
 
     if (error || !created) {
@@ -405,17 +500,27 @@ export default function App() {
   };
 
   const removeMember = async (circleId: string, userIdToRemove: string) => {
+    if (selectedCircle?.created_by !== session?.user?.id) return;
     setCircleMessage('');
-    const { error } = await supabase
+
+    const { data, error } = await supabase
       .from('circle_members')
       .delete()
       .eq('circle_id', circleId)
-      .eq('user_id', userIdToRemove);
+      .eq('user_id', userIdToRemove)
+      .select('user_id');
 
     if (error) {
-      setCircleMessage(error.message);
+      setCircleMessage(`Remove failed: ${error.message}`);
       return;
     }
+
+    if (!data || data.length === 0) {
+      setCircleMessage('Could not remove member (check circle_members DELETE policy in Supabase).');
+      return;
+    }
+
+    setCircleMessage('Member removed.');
     await loadCircleMembers(circleId);
   };
 
@@ -478,14 +583,14 @@ export default function App() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
+            gridTemplateColumns: '1fr 1fr 1fr',
             gap: '6px',
             background: 'rgba(255,255,255,0.05)',
             padding: '4px',
             borderRadius: '12px',
           }}
         >
-          {(['today', 'circles'] as TabKey[]).map((key) => (
+          {(['today', 'circles', 'history'] as TabKey[]).map((key) => (
             <button
               key={key}
               onClick={() => setTab(key)}
@@ -500,7 +605,7 @@ export default function App() {
                 cursor: 'pointer',
               }}
             >
-              {key === 'today' ? 'Today' : 'Circles'}
+              {key === 'today' ? 'Today' : key === 'circles' ? 'Circles' : 'History'}
             </button>
           ))}
         </div>
@@ -647,6 +752,109 @@ export default function App() {
               })}
             </div>
           </>
+        ) : tab === 'history' ? (
+          <div
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.08)',
+              borderRadius: '16px',
+              padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>Prayer Schedule History</strong>
+              <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+                {history.length} {history.length === 1 ? 'day' : 'days'}
+              </span>
+            </div>
+
+            {/* Column headers */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr repeat(5, 22px) 34px',
+                gap: '6px',
+                alignItems: 'center',
+                fontSize: '11px',
+                color: '#94a3b8',
+                padding: '0 8px',
+                textAlign: 'center',
+              }}
+            >
+              <span style={{ textAlign: 'left' }}>Date</span>
+              {PRAYERS.map((p) => (
+                <span key={p.key} title={p.label}>
+                  {p.label[0]}
+                </span>
+              ))}
+              <span style={{ textAlign: 'right' }}>Total</span>
+            </div>
+
+            {history.length === 0 ? (
+              <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
+                No saved days yet. Check off prayers on the Today tab and they will appear here.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {history.map((day) => {
+                  const count = Object.values(day.completed).filter(Boolean).length;
+                  return (
+                    <div
+                      key={day.date}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr repeat(5, 22px) 34px',
+                        gap: '6px',
+                        alignItems: 'center',
+                        padding: '10px 8px',
+                        borderRadius: '10px',
+                        background:
+                          day.date === todayKey ? 'rgba(16,185,129,0.12)' : 'rgba(15,23,42,0.8)',
+                        border:
+                          day.date === todayKey
+                            ? '1px solid rgba(52,211,153,0.35)'
+                            : '1px solid transparent',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                          {formatDayLabel(day.date)}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
+                      </div>
+                      {PRAYERS.map(({ key, label }) => (
+                        <span
+                          key={key}
+                          title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
+                          style={{
+                            width: '14px',
+                            height: '14px',
+                            borderRadius: '50%',
+                            margin: '0 auto',
+                            background: day.completed[key] ? '#10b981' : '#334155',
+                          }}
+                        />
+                      ))}
+                      <span
+                        style={{
+                          fontSize: '13px',
+                          color: count === 5 ? '#34d399' : '#a7f3d0',
+                          fontWeight: 600,
+                          textAlign: 'right',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {count}/5
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : !session ? (
           <form
             onSubmit={handleAuth}
@@ -866,22 +1074,32 @@ export default function App() {
                         <span style={{ fontSize: '13px', color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}>
                           {count}/5
                         </span>
-                        {m.user_id !== session?.user?.id && (
-                          <button
-                            onClick={() => removeMember(selectedCircle.id, m.user_id)}
-                            title="Remove member"
-                            style={{
-                              background: 'transparent',
-                              color: '#f87171',
-                              border: 'none',
-                              cursor: 'pointer',
-                              fontSize: '14px',
-                              padding: '0 4px',
-                            }}
-                          >
-                            ×
-                          </button>
-                        )}
+                        {selectedCircle.created_by === session?.user?.id &&
+                          m.user_id !== session?.user?.id && (
+                            <button
+                              type="button"
+                              onClick={() => removeMember(selectedCircle.id, m.user_id)}
+                              aria-label={`Remove ${m.display_name}`}
+                              title="Remove member"
+                              style={{
+                                background: 'rgba(248,113,113,0.12)',
+                                color: '#f87171',
+                                border: '1px solid rgba(248,113,113,0.3)',
+                                borderRadius: '8px',
+                                cursor: 'pointer',
+                                fontSize: '16px',
+                                lineHeight: 1,
+                                minWidth: '32px',
+                                minHeight: '32px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                touchAction: 'manipulation',
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
                       </div>
                     </div>
                   );
