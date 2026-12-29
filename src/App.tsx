@@ -2487,7 +2487,7 @@ export default function App() {
                           flexShrink: 0,
                         }}
                       >
-                        âÅ“â€œ
+                        ✓
                       </span>
                       <div style={{ textAlign: 'left', minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -3068,7 +3068,7 @@ export default function App() {
                           fontWeight: 700,
                         }}
                       >
-                        ââ€”Å½
+                        ○
                       </span>
                       <div>
                         <div style={{ fontSize: '14px', fontWeight: 700 }}>Personal Goal</div>
