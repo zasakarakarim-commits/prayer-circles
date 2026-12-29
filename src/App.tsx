@@ -9,6 +9,7 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 
 type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
+type PrayerNameLang = 'en' | 'tr';
 type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
 type TabKey = 'today' | 'history';
 type HistoryScope = 'me' | 'circle';
@@ -172,13 +173,30 @@ const PRESET_CITIES: { label: string; lat: number; lng: number }[] = [
   { label: 'Istanbul', lat: 41.0082, lng: 28.9784 },
 ];
 
-const PRAYERS: { key: PrayerKey; label: string; arabic: string }[] = [
-  { key: 'fajr', label: 'Fajr', arabic: 'الفجر' },
-  { key: 'dhuhr', label: 'Dhuhr', arabic: 'الظهر' },
-  { key: 'asr', label: 'Asr', arabic: 'العصر' },
-  { key: 'maghrib', label: 'Maghrib', arabic: 'المغرب' },
-  { key: 'isha', label: 'Isha', arabic: 'العشاء' },
+const PRAYERS: { key: PrayerKey; arabic: string }[] = [
+  { key: 'fajr', arabic: 'الفجر' },
+  { key: 'dhuhr', arabic: 'الظهر' },
+  { key: 'asr', arabic: 'العصر' },
+  { key: 'maghrib', arabic: 'المغرب' },
+  { key: 'isha', arabic: 'العشاء' },
 ];
+
+const PRAYER_LABELS: Record<PrayerNameLang, Record<PrayerKey, string>> = {
+  en: {
+    fajr: 'Fajr',
+    dhuhr: 'Dhuhr',
+    asr: 'Asr',
+    maghrib: 'Maghrib',
+    isha: 'Isha',
+  },
+  tr: {
+    fajr: 'Sabah',
+    dhuhr: 'Öğlen',
+    asr: 'İkindi',
+    maghrib: 'Akşam',
+    isha: 'Yatsı',
+  },
+};
 
 const METHODS: Record<MethodKey, { label: string; create: () => CalculationParameters }> = {
   Turkey: {
@@ -365,6 +383,9 @@ export default function App() {
   const [clockFormat, setClockFormat] = useState<ClockFormat>(() => {
     return localStorage.getItem('prayer-clock-format') === '12h' ? '12h' : '24h';
   });
+  const [prayerNameLang, setPrayerNameLang] = useState<PrayerNameLang>(() => {
+    return localStorage.getItem('prayer-name-lang') === 'tr' ? 'tr' : 'en';
+  });
 
   // Notification settings
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
@@ -450,6 +471,8 @@ export default function App() {
   const notifiedRef = useRef<Set<string>>(new Set());
   const seenNudgeIdsRef = useRef<Set<string>>(new Set());
 
+  const getPrayerLabel = (key: PrayerKey) => PRAYER_LABELS[prayerNameLang][key];
+
   const isStandaloneIosHint = useMemo(() => {
     if (typeof window === 'undefined') return false;
     const ua = window.navigator.userAgent;
@@ -473,6 +496,9 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('prayer-clock-format', clockFormat);
   }, [clockFormat]);
+  useEffect(() => {
+    localStorage.setItem('prayer-name-lang', prayerNameLang);
+  }, [prayerNameLang]);
   useEffect(() => {
     localStorage.setItem('prayer-notifications', String(notificationsEnabled));
   }, [notificationsEnabled]);
@@ -599,8 +625,8 @@ export default function App() {
         const ageMs = Date.now() - new Date(row.created_at).getTime();
         if (ageMs > 10 * 60_000) continue;
 
-        const prayerLabel =
-          PRAYERS.find((p) => p.key === row.prayer_name)?.label ?? row.prayer_name;
+        const key = row.prayer_name as PrayerKey;
+        const prayerLabel = key in PRAYER_LABELS[prayerNameLang] ? getPrayerLabel(key) : row.prayer_name;
         const msg = `Circle reminder: time to pray ${prayerLabel}.`;
         showToast(msg);
 
@@ -631,7 +657,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onResume);
       window.removeEventListener('focus', onResume);
     };
-  }, [session?.user?.id, todayKey, notificationsEnabled]);
+  }, [session?.user?.id, todayKey, notificationsEnabled, prayerNameLang]);
 
   const times = useMemo(() => {
     const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
@@ -677,6 +703,7 @@ export default function App() {
     };
 
     for (const p of PRAYERS) {
+      const label = getPrayerLabel(p.key);
       const startTime = times[p.key];
       const endTime = prayerEndTimes[p.key];
       const startDiffMs = now.getTime() - startTime.getTime();
@@ -687,8 +714,8 @@ export default function App() {
         if (!notifiedRef.current.has(key)) {
           notifiedRef.current.add(key);
           sendNotification(
-            `${p.label} time`,
-            `It's time for ${p.label} (${p.arabic}) in ${locationConfig.label}.`
+            `${label} time`,
+            `It's time for ${label} (${p.arabic}) in ${locationConfig.label}.`
           );
         }
       }
@@ -701,8 +728,8 @@ export default function App() {
             notifiedRef.current.add(key);
             const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
             sendNotification(
-              `${p.label} ending soon`,
-              `${minsLeft} min left before ${p.label} ends. Don't forget to pray and check it off!`
+              `${label} ending soon`,
+              `${minsLeft} min left before ${label} ends. Don't forget to pray and check it off!`
             );
           }
         }
@@ -729,8 +756,8 @@ export default function App() {
           if (!notifiedRef.current.has(key)) {
             notifiedRef.current.add(key);
             sendNotification(
-              `Circle reminder: ${p.label}`,
-              `${pendingNames.join(', ')} haven't checked off ${p.label} yet (≤${circleBeforeEndMins} min left on their schedule).`
+              `Circle reminder: ${label}`,
+              `${pendingNames.join(', ')} haven't checked off ${label} yet (≤${circleBeforeEndMins} min left on their schedule).`
             );
           }
         }
@@ -755,8 +782,8 @@ export default function App() {
           if (!notifiedRef.current.has(key)) {
             notifiedRef.current.add(key);
             sendNotification(
-              `Missed ${p.label}`,
-              `${missedNames.join(', ')} missed ${p.label} before their window ended.`
+              `Missed ${label}`,
+              `${missedNames.join(', ')} missed ${label} before their window ended.`
             );
           }
         }
@@ -781,6 +808,7 @@ export default function App() {
     members,
     session?.user?.id,
     todayKey,
+    prayerNameLang,
   ]);
 
   const sendNudge = async () => {
@@ -1183,7 +1211,6 @@ export default function App() {
         const s = diffSec % 60;
         return {
           key: p.key,
-          label: p.label,
           time: t,
           countdown: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`,
         };
@@ -1306,7 +1333,7 @@ export default function App() {
   const togglePrayer = async (key: PrayerKey) => {
     const isFuture = times[key].getTime() > now.getTime();
     if (isFuture && !travellerMode && !checked[key]) {
-      const msg = `${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`;
+      const msg = `${getPrayerLabel(key)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`;
       setSettingsNotice(msg);
       showToast(msg);
       return;
@@ -1815,7 +1842,7 @@ export default function App() {
                     {nextPrayerInfo ? 'Next Prayer' : 'All prayers passed today'}
                   </div>
                   <div style={{ fontSize: isCompact ? '26px' : '30px', fontWeight: 700, marginTop: '3px' }}>
-                    {nextPrayerInfo ? nextPrayerInfo.label : 'Done'}
+                    {nextPrayerInfo ? getPrayerLabel(nextPrayerInfo.key) : 'Done'}
                   </div>
                 </div>
                 {nextPrayerInfo && (
@@ -1879,7 +1906,8 @@ export default function App() {
 
             {/* Prayer List */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '7px' : '10px' }}>
-              {PRAYERS.map(({ key, label, arabic }) => {
+              {PRAYERS.map(({ key, arabic }) => {
+                const label = getPrayerLabel(key);
                 const isDone = checked[key];
                 const prayerTime = times[key];
                 const isFuture = prayerTime.getTime() > now.getTime();
@@ -2129,18 +2157,21 @@ export default function App() {
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
                           <div style={{ display: 'flex', gap: '4px' }}>
-                            {PRAYERS.map(({ key, label }) => (
-                              <span
-                                key={key}
-                                title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
-                                style={{
-                                  width: '12px',
-                                  height: '12px',
-                                  borderRadius: '50%',
-                                  background: day.completed[key] ? activeAccent.primary : '#334155',
-                                }}
-                              />
-                            ))}
+                            {PRAYERS.map(({ key }) => {
+                              const label = getPrayerLabel(key);
+                              return (
+                                <span
+                                  key={key}
+                                  title={`${label}: ${day.completed[key] ? 'Prayed' : 'Missed'}`}
+                                  style={{
+                                    width: '12px',
+                                    height: '12px',
+                                    borderRadius: '50%',
+                                    background: day.completed[key] ? activeAccent.primary : '#334155',
+                                  }}
+                                />
+                              );
+                            })}
                           </div>
                           <span
                             style={{
@@ -2816,6 +2847,36 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Prayer names</span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                  {(
+                    [
+                      { key: 'en', label: 'English' },
+                      { key: 'tr', label: 'Türkçe' },
+                    ] as const
+                  ).map(({ key, label: langLabel }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setPrayerNameLang(key)}
+                      style={{
+                        ...touchBtnBase,
+                        minHeight: '34px',
+                        borderRadius: '8px',
+                        border: prayerNameLang === key ? `1px solid ${activeAccent.bright}` : 'none',
+                        background: prayerNameLang === key ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                        color: '#f8fafc',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {langLabel}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
