@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 export type ApkUpdateInfo = {
@@ -145,9 +145,15 @@ export async function checkForApkUpdate(): Promise<ApkUpdateInfo | null> {
   if (VERSION_JSON_URL.includes('JOUW_USER')) return null;
 
   try {
-    const res = await fetch(`${VERSION_JSON_URL}?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as Partial<ApkUpdateInfo>;
+    const res = await CapacitorHttp.get({
+      url: `${VERSION_JSON_URL}?t=${Date.now()}`,
+    });
+    if (res.status < 200 || res.status >= 300) return null;
+
+    const data = (
+      typeof res.data === 'string' ? JSON.parse(res.data) : res.data
+    ) as Partial<ApkUpdateInfo>;
+
     if (
       typeof data.versionCode === 'number' &&
       typeof data.versionName === 'string' &&
@@ -160,8 +166,8 @@ export async function checkForApkUpdate(): Promise<ApkUpdateInfo | null> {
         apkUrl: data.apkUrl,
       };
     }
-  } catch {
-    // offline of nog geen release gepubliceerd
+  } catch (err) {
+    console.warn('Update check failed:', err);
   }
   return null;
 }
