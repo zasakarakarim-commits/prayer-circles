@@ -291,14 +291,14 @@ const PRAYERS: { key: PrayerKey; arabic: string }[] = [
 const PRAYER_LABELS: Record<PrayerNameLang, Record<PrayerKey, string>> = {
   en: {
     fajr: 'Fajr',
-    dhuhr: 'Öğlen',
-    asr: 'İkindi',
-    maghrib: 'Akşam',
-    isha: 'Yatsı',
+    dhuhr: 'Dhuhr',
+    asr: 'Asr',
+    maghrib: 'Maghrib',
+    isha: 'Isha',
   },
   tr: {
     fajr: 'Sabah',
-    dhuhr: 'Öğlen',
+    dhuhr: 'Oğlen',
     asr: 'İkindi',
     maghrib: 'Akşam',
     isha: 'Yatsı',
@@ -2259,7 +2259,7 @@ export default function App() {
                 fontSize: '12px',
                 fontWeight: 600,
               }}
-            >← Settings
+            >Settings
             </button>
           </div>
         </header>
@@ -4132,7 +4132,7 @@ export default function App() {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               {settingsFolder === 'menu' ? (
-                <strong style={{ fontSize: '16px' }}>← Settings</strong>
+                <strong style={{ fontSize: '16px' }}>Settings</strong>
               ) : (
                 <button
                   type="button"
@@ -4148,7 +4148,7 @@ export default function App() {
                     fontSize: '13px',
                     fontWeight: 700,
                   }}
-                >← Settings
+                >Settings
                 </button>
               )}
               <button
