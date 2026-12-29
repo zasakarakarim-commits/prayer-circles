@@ -4109,6 +4109,11 @@ export default function App() {
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => {
+                  if (key === 'today' && tab === 'today') {
+                    setShowYesterdayOption((prev) => !prev);
+                    return;
+                  }
+                  setShowYesterdayOption(false);
                   setTab(key);
                   if (key === 'more') setMoreTool('menu');
                 }}
@@ -4131,7 +4136,7 @@ export default function App() {
                   transition: 'color 0.18s ease',
                 }}
               >
-                <span>{label}</span>
+                <span>{key === 'today' ? (<>{isViewingYesterday ? 'Yesterday' : 'Today'} <span aria-hidden="true">▴</span></>) : label}</span>
               </button>
             );
           })}
