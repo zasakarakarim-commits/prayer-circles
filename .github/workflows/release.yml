@@ -47,3 +47,4 @@ jobs:
           files: |
             app-release.apk
             release-version.json
+            release-version.json
