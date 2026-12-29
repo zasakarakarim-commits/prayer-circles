@@ -2727,7 +2727,8 @@ export default function App() {
                   No saved days yet. Check off prayers on the Today tab and they will appear here.
                 </p>
               ) : (
-                {(() => {
+                <>
+                  {(() => {
                   const currentMonthKey = todayKey.slice(0, 7);
                   const groups = new Map<string, DayHistory[]>();
                   for (const day of history) {
@@ -2840,6 +2841,7 @@ export default function App() {
                     </div>
                   );
                 })()}
+                </>
               )
             ) : !selectedCircle ? (
               <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
