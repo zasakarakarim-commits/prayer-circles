@@ -2875,7 +2875,7 @@ export default function App() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', padding: '0 2px' }}>
-        <span>{sortedCircle.length} days ? {totalMemberLogs} member prayers</span>
+        <span>{sortedCircle.length} days {'\u00b7'} {totalMemberLogs} member prayers</span>
         {sortedCircle.length > 31 && (
           <button
             type="button"
@@ -2915,7 +2915,7 @@ export default function App() {
               }}
             >
               <span>{isOpen ? '\u25be' : '\u25b8'} {monthKey}</span>
-              <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d ? {monthTotal} logs</span>
+              <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d {'\u00b7'} {monthTotal} logs</span>
             </button>
             {isOpen && (
               <div style={{ maxHeight: '340px', overflowY: 'auto', overscrollBehavior: 'contain', display: 'flex', flexDirection: 'column', gap: '6px', paddingRight: '2px' }}>
