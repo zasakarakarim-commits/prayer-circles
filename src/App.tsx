@@ -527,6 +527,8 @@ export default function App() {
   const [nudgeTarget, setNudgeTarget] = useState<NudgeTarget | null>(null);
   const [sendingNudge, setSendingNudge] = useState(false);
   const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState('');
 
   const [confirmUncheckKey, setConfirmUncheckKey] = useState<PrayerKey | null>(null);
   const [confirmLateCheckKey, setConfirmLateCheckKey] = useState<PrayerKey | null>(null);
@@ -2180,6 +2182,36 @@ export default function App() {
     textAlign: 'center',
   };
 
+  const checkForLatestUpdate = async () => {
+    if (!nativeAndroid) {
+      const msg = 'APK update checks are only available on Android.';
+      setUpdateCheckStatus(msg);
+      showToast(msg);
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateCheckStatus('Checking for newest update...');
+    try {
+      const info = await checkForApkUpdate();
+      if (info) {
+        setApkUpdate(info);
+        const msg = `Update available: ${info.versionName}`;
+        setUpdateCheckStatus(msg);
+        showToast(msg);
+      } else {
+        setApkUpdate(null);
+        const msg = 'You are on the newest version.';
+        setUpdateCheckStatus(msg);
+        showToast(msg);
+      }
+    } catch {
+      const msg = 'Could not check for updates right now.';
+      setUpdateCheckStatus(msg);
+      showToast(msg);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
   const openSettings = () => {
     setSettingsFolder('menu');
     setShowSettingsSheet(true);
@@ -4433,7 +4465,54 @@ export default function App() {
                     <span style={{ color: '#94a3b8', fontSize: '16px' }}>→</span>
                   </button>
                 ))}
-              </div>
+                              <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={checkForLatestUpdate}
+                  style={{
+                    ...touchBtnBase,
+                    marginTop: '4px',
+                    padding: '13px 14px',
+                    borderRadius: '13px',
+                    border: `1px solid ${activeAccent.tintBorder}`,
+                    background: activeAccent.tintBg,
+                    color: activeAccent.bright,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>{checkingUpdate ? 'Checking for newest update...' : 'Check for newest update'}</span>
+                  <span style={{ fontSize: '12px', color: activeAccent.softText }}>
+                    {apkUpdate ? apkUpdate.versionName : '?'}
+                  </span>
+                </button>
+                {apkUpdate && (
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(apkUpdate.apkUrl)}
+                    style={{
+                      ...touchBtnBase,
+                      padding: '11px 14px',
+                      borderRadius: '12px',
+                      border: 'none',
+                      background: activeAccent.primary,
+                      color: activeAccent.ink,
+                      fontSize: '13px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    Download APK ({apkUpdate.versionName})
+                  </button>
+                )}
+                {updateCheckStatus && (
+                  <p style={{ margin: '2px 2px 0', fontSize: '12px', color: '#94a3b8' }}>
+                    {updateCheckStatus}
+                  </p>
+                )}
+</div>
             )}
 
             {settingsFolder === 'account' && (
