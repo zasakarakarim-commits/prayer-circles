@@ -404,6 +404,21 @@ export default function App() {
     setSelectedCircleId(found.id);
   };
 
+  const removeMember = async (circleId: string, userIdToRemove: string) => {
+    setCircleMessage('');
+    const { error } = await supabase
+      .from('circle_members')
+      .delete()
+      .eq('circle_id', circleId)
+      .eq('user_id', userIdToRemove);
+
+    if (error) {
+      setCircleMessage(error.message);
+      return;
+    }
+    await loadCircleMembers(circleId);
+  };
+
   const completedCount = Object.values(checked).filter(Boolean).length;
   const progressPct = (completedCount / 5) * 100;
   const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
@@ -851,6 +866,22 @@ export default function App() {
                         <span style={{ fontSize: '13px', color: '#a7f3d0', fontVariantNumeric: 'tabular-nums' }}>
                           {count}/5
                         </span>
+                        {m.user_id !== session?.user?.id && (
+                          <button
+                            onClick={() => removeMember(selectedCircle.id, m.user_id)}
+                            title="Remove member"
+                            style={{
+                              background: 'transparent',
+                              color: '#f87171',
+                              border: 'none',
+                              cursor: 'pointer',
+                              fontSize: '14px',
+                              padding: '0 4px',
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
