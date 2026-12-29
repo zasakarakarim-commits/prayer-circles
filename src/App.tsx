@@ -64,6 +64,12 @@ type SavedLocation = {
   lng: number;
 };
 
+type NudgeTarget = {
+  prayerKey: PrayerKey;
+  prayerLabel: string;
+  member: MemberProgress;
+};
+
 const THEMES: Record<
   ThemeMode,
   { label: string; bg: string; heroEnd: string; surface: string; card: string; border: string }
@@ -322,6 +328,8 @@ export default function App() {
   const [historyScope, setHistoryScope] = useState<HistoryScope>('me');
   const [showCirclesSheet, setShowCirclesSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [nudgeTarget, setNudgeTarget] = useState<NudgeTarget | null>(null);
+  const [sendingNudge, setSendingNudge] = useState(false);
 
   const [now, setNow] = useState(() => new Date());
   const todayKey = getLocalDateKey(now);
@@ -437,6 +445,7 @@ export default function App() {
   const [circleHistory, setCircleHistory] = useState<CircleDayHistory[]>([]);
 
   const notifiedRef = useRef<Set<string>>(new Set());
+  const seenNudgeIdsRef = useRef<Set<string>>(new Set());
 
   const isStandaloneIosHint = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -564,6 +573,62 @@ export default function App() {
     });
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  // Lightweight incoming nudge check on mount & resume (no realtime channel)
+  useEffect(() => {
+    if (!session?.user) return;
+    let cancelled = false;
+
+    const checkIncomingNudges = async () => {
+      const { data } = await supabase
+        .from('prayer_nudges')
+        .select('id, prayer_name, created_at')
+        .eq('to_user_id', session.user.id)
+        .eq('prayer_date', todayKey)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      if (cancelled || !data) return;
+      for (const row of data) {
+        if (seenNudgeIdsRef.current.has(row.id)) continue;
+        seenNudgeIdsRef.current.add(row.id);
+
+        const ageMs = Date.now() - new Date(row.created_at).getTime();
+        if (ageMs > 10 * 60_000) continue;
+
+        const prayerLabel =
+          PRAYERS.find((p) => p.key === row.prayer_name)?.label ?? row.prayer_name;
+        const msg = `Circle reminder: time to pray ${prayerLabel}.`;
+        showToast(msg);
+
+        if (
+          notificationsEnabled &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification('Prayer Reminder', { body: msg, icon: '/icon-192.png' });
+          } catch {
+            // ignore restricted browsers
+          }
+        }
+      }
+    };
+
+    checkIncomingNudges();
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        checkIncomingNudges();
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
+  }, [session?.user?.id, todayKey, notificationsEnabled]);
 
   const times = useMemo(() => {
     const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
@@ -714,6 +779,43 @@ export default function App() {
     session?.user?.id,
     todayKey,
   ]);
+
+  const sendNudge = async () => {
+    if (!session?.user || !selectedCircle || !nudgeTarget) return;
+    const cooldownKey = `nudge-${todayKey}-${nudgeTarget.member.user_id}-${nudgeTarget.prayerKey}`;
+    const lastSent = Number(localStorage.getItem(cooldownKey) || 0);
+    if (Date.now() - lastSent < 15 * 60_000) {
+      showToast(
+        `Already reminded ${nudgeTarget.member.display_name} about ${nudgeTarget.prayerLabel} recently.`
+      );
+      setNudgeTarget(null);
+      return;
+    }
+
+    setSendingNudge(true);
+    try {
+      const { error } = await supabase.from('prayer_nudges').insert({
+        circle_id: selectedCircle.id,
+        from_user_id: session.user.id,
+        to_user_id: nudgeTarget.member.user_id,
+        prayer_name: nudgeTarget.prayerKey,
+        prayer_date: todayKey,
+      });
+
+      if (error) {
+        showToast(`Could not send reminder: ${error.message}`);
+        return;
+      }
+
+      localStorage.setItem(cooldownKey, String(Date.now()));
+      showToast(
+        `Reminder sent to ${nudgeTarget.member.display_name} for ${nudgeTarget.prayerLabel}`
+      );
+      setNudgeTarget(null);
+    } finally {
+      setSendingNudge(false);
+    }
+  };
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1717,10 +1819,17 @@ export default function App() {
                 const isNext = nextPrayerInfo?.key === key;
 
                 return (
-                  <button
+                  <div
                     key={key}
-                    type="button"
+                    role="button"
+                    tabIndex={isLocked ? -1 : 0}
                     onClick={() => togglePrayer(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        togglePrayer(key);
+                      }
+                    }}
                     aria-disabled={isLocked}
                     style={{
                       ...touchBtnBase,
@@ -1778,7 +1887,7 @@ export default function App() {
                             </span>
                           )}
                           {members.length > 0 && (
-                            <div style={{ display: 'inline-flex', gap: '3px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
                                 const memberEnd = getPrayerEndTimesForSchedule(
@@ -1791,19 +1900,26 @@ export default function App() {
                                 )[key];
                                 const prayerPassed = now.getTime() >= memberEnd.getTime();
                                 const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
+                                const isSelf = m.user_id === session?.user?.id;
 
                                 return (
-                                  <span
+                                  <button
                                     key={m.user_id}
-                                    title={`${m.display_name}: ${
-                                      memberDone
-                                        ? 'Prayed'
-                                        : m.traveller_mode
-                                        ? 'Traveller Mode (no missed mark)'
-                                        : isMissed
-                                        ? 'Missed'
-                                        : 'Not yet'
-                                    }`}
+                                    type="button"
+                                    disabled={isSelf}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setNudgeTarget({
+                                        prayerKey: key,
+                                        prayerLabel: label,
+                                        member: m,
+                                      });
+                                    }}
+                                    title={
+                                      isSelf
+                                        ? `${m.display_name} (you)`
+                                        : `Tap to remind ${m.display_name} about ${label}`
+                                    }
                                     style={{
                                       display: 'inline-flex',
                                       borderRadius: '50%',
@@ -1813,12 +1929,15 @@ export default function App() {
                                         : isMissed
                                         ? '1.5px solid #ef4444'
                                         : '1.5px solid rgba(148,163,184,0.35)',
+                                      background: 'transparent',
+                                      cursor: isSelf ? 'default' : 'pointer',
+                                      touchAction: 'manipulation',
                                     }}
                                   >
                                     <Avatar
                                       name={m.display_name}
                                       src={m.avatar_url}
-                                      size={19}
+                                      size={20}
                                       bg={
                                         memberDone
                                           ? activeAccent.primary
@@ -1834,7 +1953,7 @@ export default function App() {
                                           : '#94a3b8'
                                       }
                                     />
-                                  </span>
+                                  </button>
                                 );
                               })}
                             </div>
@@ -1856,7 +1975,7 @@ export default function App() {
                     >
                       {formatTime(prayerTime)}
                     </span>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -2092,6 +2211,91 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Tap-to-Remind Nudge Modal */}
+      {nudgeTarget && (
+        <div
+          onClick={() => setNudgeTarget(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '320px',
+              background: activeTheme.surface,
+              border: `1px solid ${activeAccent.tintBorder}`,
+              borderRadius: '18px',
+              padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <Avatar
+                name={nudgeTarget.member.display_name}
+                src={nudgeTarget.member.avatar_url}
+                size={38}
+                bg={activeAccent.primary}
+                color={activeAccent.ink}
+              />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '14px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {nudgeTarget.member.display_name}
+                </div>
+                <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                  Send a reminder for {nudgeTarget.prayerLabel}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setNudgeTarget(null)}
+                style={{
+                  ...touchBtnBase,
+                  flex: 1,
+                  borderRadius: '11px',
+                  border: `1px solid ${activeTheme.border}`,
+                  background: activeTheme.card,
+                  color: '#e2e8f0',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sendingNudge}
+                onClick={sendNudge}
+                style={{
+                  ...touchBtnBase,
+                  flex: 1,
+                  borderRadius: '11px',
+                  border: 'none',
+                  background: activeAccent.primary,
+                  color: activeAccent.ink,
+                  fontSize: '13px',
+                  fontWeight: 700,
+                }}
+              >
+                {sendingNudge ? 'Sending...' : 'Send reminder'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Floating Native-Style Bottom Tab Dock */}
       <nav
