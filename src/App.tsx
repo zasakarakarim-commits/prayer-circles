@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Coordinates,
   CalculationMethod,
@@ -12,6 +12,8 @@ type PrayerKey = 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
 type MethodKey = 'Turkey' | 'MWL' | 'ISNA' | 'UmmAlQura';
 type TabKey = 'today' | 'history';
 type HistoryScope = 'me' | 'circle';
+type AppearanceMode = 'emerald' | 'midnight';
+type LocationMode = 'gps' | 'custom';
 
 type CircleInfo = {
   id: string;
@@ -40,6 +42,22 @@ type CircleDayHistory = {
     completed: Record<PrayerKey, boolean>;
   }[];
 };
+
+type SavedLocation = {
+  mode: LocationMode;
+  label: string;
+  lat: number;
+  lng: number;
+};
+
+const PRESET_CITIES: { label: string; lat: number; lng: number }[] = [
+  { label: 'The Hague', lat: 52.0705, lng: 4.3007 },
+  { label: 'Amsterdam', lat: 52.3676, lng: 4.9041 },
+  { label: 'Rotterdam', lat: 51.9244, lng: 4.4777 },
+  { label: 'Utrecht', lat: 52.0907, lng: 5.1214 },
+  { label: 'Mecca', lat: 21.4225, lng: 39.8262 },
+  { label: 'Istanbul', lat: 41.0082, lng: 28.9784 },
+];
 
 const PRAYERS: { key: PrayerKey; label: string; arabic: string }[] = [
   { key: 'fajr', label: 'Fajr', arabic: 'الفجر' },
@@ -92,17 +110,58 @@ function getInitial(name: string): string {
   return trimmed ? trimmed[0].toUpperCase() : '?';
 }
 
+const DEFAULT_LOCATION: SavedLocation = {
+  mode: 'gps',
+  label: 'The Hague (default)',
+  lat: 52.0705,
+  lng: 4.3007,
+};
+
 export default function App() {
   const [tab, setTab] = useState<TabKey>('today');
   const [historyScope, setHistoryScope] = useState<HistoryScope>('me');
   const [showCirclesPanel, setShowCirclesPanel] = useState(false);
+  const [showSettingsPanel, setShowSettingsPanel] = useState(false);
 
   const [now, setNow] = useState(() => new Date());
   const todayKey = getLocalDateKey(now);
   const storageKey = `prayer-log-${todayKey}`;
 
-  const [coords, setCoords] = useState({ lat: 52.0705, lng: 4.3007 });
-  const [locationLabel, setLocationLabel] = useState('The Hague (default)');
+  // Settings state
+  const [appearance, setAppearance] = useState<AppearanceMode>(() => {
+    const saved = localStorage.getItem('prayer-appearance') as AppearanceMode | null;
+    return saved === 'midnight' ? 'midnight' : 'emerald';
+  });
+
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-notifications') === 'true';
+  });
+  const [notificationStatus, setNotificationStatus] = useState<string>(() => {
+    if (typeof Notification === 'undefined') return 'Not supported on this device';
+    if (Notification.permission === 'granted') return 'Permission granted';
+    if (Notification.permission === 'denied') return 'Blocked in browser settings';
+    return 'Permission not requested yet';
+  });
+
+  const [travellerMode, setTravellerMode] = useState<boolean>(() => {
+    return localStorage.getItem('prayer-traveller-mode') === 'true';
+  });
+
+  const [locationConfig, setLocationConfig] = useState<SavedLocation>(() => {
+    try {
+      const saved = localStorage.getItem('prayer-location');
+      if (saved) return { ...DEFAULT_LOCATION, ...JSON.parse(saved) };
+    } catch {
+      // ignore malformed config
+    }
+    return DEFAULT_LOCATION;
+  });
+
+  const [customCityLabel, setCustomCityLabel] = useState(locationConfig.label);
+  const [customLat, setCustomLat] = useState(String(locationConfig.lat));
+  const [customLng, setCustomLng] = useState(String(locationConfig.lng));
+  const [settingsNotice, setSettingsNotice] = useState('');
+
   const [method, setMethod] = useState<MethodKey>(() => {
     const saved = localStorage.getItem('prayer-method') as MethodKey | null;
     return saved && METHODS[saved] ? saved : 'Turkey';
@@ -132,6 +191,26 @@ export default function App() {
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [circleHistory, setCircleHistory] = useState<CircleDayHistory[]>([]);
 
+  // Track notified prayers per day so we don't spam every second
+  const notifiedRef = useRef<Set<string>>(new Set());
+
+  // Persist settings
+  useEffect(() => {
+    localStorage.setItem('prayer-appearance', appearance);
+  }, [appearance]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-notifications', String(notificationsEnabled));
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-traveller-mode', String(travellerMode));
+  }, [travellerMode]);
+
+  useEffect(() => {
+    localStorage.setItem('prayer-location', JSON.stringify(locationConfig));
+  }, [locationConfig]);
+
   // Reset checkmarks automatically when midnight rolls over into a new day
   useEffect(() => {
     const saved = localStorage.getItem(storageKey);
@@ -158,6 +237,35 @@ export default function App() {
     });
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  const times = useMemo(() => {
+    const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
+    const params = METHODS[method].create();
+    return new PrayerTimes(coordinates, now, params);
+  }, [locationConfig.lat, locationConfig.lng, method, todayKey]);
+
+  // Trigger prayer start notifications when enabled and permitted
+  useEffect(() => {
+    if (!notificationsEnabled || typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+
+    for (const p of PRAYERS) {
+      const prayerTime = times[p.key];
+      const diffMs = now.getTime() - prayerTime.getTime();
+      const notifyKey = `${todayKey}-${p.key}`;
+      if (diffMs >= 0 && diffMs < 60_000 && !notifiedRef.current.has(notifyKey)) {
+        notifiedRef.current.add(notifyKey);
+        try {
+          new Notification(`${p.label} time`, {
+            body: `It's time for ${p.label} (${p.arabic}) in ${locationConfig.label}.`,
+            icon: '/icon-192.png',
+          });
+        } catch {
+          // ignore notification errors on restricted browsers
+        }
+      }
+    }
+  }, [now, times, notificationsEnabled, todayKey, locationConfig.label]);
 
   const loadLocalHistory = () => {
     const map = new Map<string, Record<PrayerKey, boolean>>();
@@ -325,12 +433,6 @@ export default function App() {
     }
   }, [selectedCircleId, todayKey, checked]);
 
-  const times = useMemo(() => {
-    const coordinates = new Coordinates(coords.lat, coords.lng);
-    const params = METHODS[method].create();
-    return new PrayerTimes(coordinates, now, params);
-  }, [coords, method, todayKey]);
-
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
       const t = times[p.key];
@@ -361,17 +463,93 @@ export default function App() {
   };
 
   const useMyLocation = () => {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      setSettingsNotice('Geolocation is not supported on this device.');
+      return;
+    }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setLocationLabel('GPS location');
+        const next: SavedLocation = {
+          mode: 'gps',
+          label: 'GPS location',
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        setLocationConfig(next);
+        setCustomCityLabel(next.label);
+        setCustomLat(next.lat.toFixed(4));
+        setCustomLng(next.lng.toFixed(4));
+        setSettingsNotice('Updated to GPS location.');
       },
-      () => setLocationLabel('Location denied')
+      () => {
+        setLocationConfig((prev) => ({ ...prev, label: 'Location denied' }));
+        setSettingsNotice('GPS permission denied. You can choose a location below.');
+      }
     );
   };
 
+  const saveCustomLocation = (e: React.FormEvent) => {
+    e.preventDefault();
+    const latNum = Number(customLat);
+    const lngNum = Number(customLng);
+    if (Number.isNaN(latNum) || Number.isNaN(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+      setSettingsNotice('Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+      return;
+    }
+    const label = customCityLabel.trim() || `${latNum.toFixed(2)}, ${lngNum.toFixed(2)}`;
+    setLocationConfig({
+      mode: 'custom',
+      label,
+      lat: latNum,
+      lng: lngNum,
+    });
+    setSettingsNotice(`Location set to ${label}.`);
+  };
+
+  const toggleNotifications = async () => {
+    if (notificationsEnabled) {
+      setNotificationsEnabled(false);
+      setSettingsNotice('Prayer notifications disabled.');
+      return;
+    }
+
+    if (typeof Notification === 'undefined') {
+      setNotificationStatus('Not supported on this device');
+      setSettingsNotice('Notifications are not supported in this browser.');
+      return;
+    }
+
+    if (Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        setNotificationStatus('Permission granted');
+        setNotificationsEnabled(true);
+        setSettingsNotice('Prayer notifications enabled.');
+      } else {
+        setNotificationStatus(perm === 'denied' ? 'Blocked in browser settings' : 'Permission not granted');
+        setSettingsNotice('Notification permission was not granted.');
+      }
+      return;
+    }
+
+    if (Notification.permission === 'granted') {
+      setNotificationStatus('Permission granted');
+      setNotificationsEnabled(true);
+      setSettingsNotice('Prayer notifications enabled.');
+    } else {
+      setNotificationStatus('Blocked in browser settings');
+      setSettingsNotice('Enable notifications for this site in your browser/OS settings first.');
+    }
+  };
+
   const togglePrayer = async (key: PrayerKey) => {
+    const isFuture = times[key].getTime() > now.getTime();
+    if (isFuture && !travellerMode && !checked[key]) {
+      setSettingsNotice(`${key[0].toUpperCase() + key.slice(1)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`);
+      return;
+    }
+
+    setSettingsNotice('');
     const nextVal = !checked[key];
     setChecked((prev) => ({ ...prev, [key]: nextVal }));
 
@@ -620,6 +798,13 @@ export default function App() {
   const progressPct = (completedCount / 5) * 100;
   const selectedCircle = circles.find((c) => c.id === selectedCircleId) ?? null;
 
+  const isMidnight = appearance === 'midnight';
+  const pageBackground = isMidnight
+    ? '#05070c'
+    : 'radial-gradient(circle at top, #132a2e 0%, #090d16 55%)';
+  const surfaceBg = isMidnight ? '#0b0f17' : 'rgba(15,23,42,0.92)';
+  const cardBg = isMidnight ? '#0e131d' : 'rgba(255,255,255,0.04)';
+
   const inputStyle: React.CSSProperties = {
     width: '100%',
     boxSizing: 'border-box',
@@ -635,7 +820,7 @@ export default function App() {
     <div
       style={{
         minHeight: '100vh',
-        background: 'radial-gradient(circle at top, #132a2e 0%, #090d16 55%)',
+        background: pageBackground,
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, sans-serif',
         padding: '24px 16px 40px',
@@ -651,18 +836,23 @@ export default function App() {
               Prayer Circles
             </h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
-              {todayKey} · {locationLabel}
+              {todayKey} · {locationConfig.label}
+              {travellerMode ? ' · Traveller' : ''}
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <button
-              onClick={() => setShowCirclesPanel((prev) => !prev)}
+              type="button"
+              onClick={() => {
+                setShowCirclesPanel((prev) => !prev);
+                setShowSettingsPanel(false);
+              }}
               style={{
                 background: showCirclesPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
                 color: showCirclesPanel ? '#022c22' : '#e2e8f0',
                 border: showCirclesPanel ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.16)',
                 borderRadius: '10px',
-                padding: '7px 11px',
+                padding: '7px 10px',
                 fontSize: '12px',
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -671,11 +861,15 @@ export default function App() {
               {selectedCircle ? selectedCircle.name : 'Circles'}
             </button>
             <button
-              onClick={useMyLocation}
+              type="button"
+              onClick={() => {
+                setShowSettingsPanel((prev) => !prev);
+                setShowCirclesPanel(false);
+              }}
               style={{
-                background: 'rgba(255,255,255,0.06)',
-                color: '#34d399',
-                border: '1px solid rgba(52,211,153,0.25)',
+                background: showSettingsPanel ? '#10b981' : 'rgba(255,255,255,0.06)',
+                color: showSettingsPanel ? '#022c22' : '#e2e8f0',
+                border: showSettingsPanel ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.16)',
                 borderRadius: '10px',
                 padding: '7px 10px',
                 fontSize: '12px',
@@ -683,16 +877,234 @@ export default function App() {
                 cursor: 'pointer',
               }}
             >
-              GPS
+              Settings
             </button>
           </div>
         </header>
+
+        {/* Settings Panel */}
+        {showSettingsPanel && (
+          <div
+            style={{
+              background: surfaceBg,
+              border: '1px solid rgba(52,211,153,0.25)',
+              borderRadius: '16px',
+              padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <strong style={{ fontSize: '15px' }}>Settings</strong>
+
+            {/* Traveller Mode */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '10px 12px',
+                borderRadius: '12px',
+                background: 'rgba(255,255,255,0.04)',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>Traveller Mode</div>
+                <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                  Allow checking off future prayers before their time starts
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTravellerMode((prev) => !prev)}
+                style={{
+                  background: travellerMode ? '#10b981' : '#1e293b',
+                  color: travellerMode ? '#022c22' : '#cbd5e1',
+                  border: '1px solid rgba(255,255,255,0.15)',
+                  borderRadius: '999px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                {travellerMode ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Appearance */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <span style={{ fontSize: '12px', color: '#94a3b8' }}>Appearance</span>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                {(['emerald', 'midnight'] as AppearanceMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setAppearance(mode)}
+                    style={{
+                      padding: '8px',
+                      borderRadius: '10px',
+                      border: appearance === mode ? '1px solid #34d399' : '1px solid #334155',
+                      background: appearance === mode ? 'rgba(16,185,129,0.2)' : '#111827',
+                      color: '#f8fafc',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {mode === 'emerald' ? 'Emerald Dark' : 'Midnight OLED'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Notifications */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '10px 12px',
+                borderRadius: '12px',
+                background: 'rgba(255,255,255,0.04)',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>Notifications</div>
+                <div style={{ fontSize: '11px', color: '#94a3b8' }}>{notificationStatus}</div>
+              </div>
+              <button
+                type="button"
+                onClick={toggleNotifications}
+                style={{
+                  background: notificationsEnabled ? '#10b981' : '#1e293b',
+                  color: notificationsEnabled ? '#022c22' : '#cbd5e1',
+                  border: '1px solid rgba(255,255,255,0.15)',
+                  borderRadius: '999px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                {notificationsEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Location: GPS or Custom */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '12px', color: '#94a3b8' }}>Location</span>
+                <button
+                  type="button"
+                  onClick={useMyLocation}
+                  style={{
+                    background: 'rgba(52,211,153,0.14)',
+                    color: '#34d399',
+                    border: '1px solid rgba(52,211,153,0.35)',
+                    borderRadius: '8px',
+                    padding: '4px 10px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Use GPS
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {PRESET_CITIES.map((city) => (
+                  <button
+                    key={city.label}
+                    type="button"
+                    onClick={() => {
+                      setLocationConfig({
+                        mode: 'custom',
+                        label: city.label,
+                        lat: city.lat,
+                        lng: city.lng,
+                      });
+                      setCustomCityLabel(city.label);
+                      setCustomLat(String(city.lat));
+                      setCustomLng(String(city.lng));
+                      setSettingsNotice(`Location set to ${city.label}.`);
+                    }}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: '999px',
+                      border:
+                        locationConfig.label === city.label
+                          ? '1px solid #34d399'
+                          : '1px solid #334155',
+                      background:
+                        locationConfig.label === city.label
+                          ? 'rgba(16,185,129,0.2)'
+                          : '#111827',
+                      color: '#e2e8f0',
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {city.label}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={saveCustomLocation} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <input
+                  style={inputStyle}
+                  placeholder="Custom city / label"
+                  value={customCityLabel}
+                  onChange={(e) => setCustomCityLabel(e.target.value)}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                  <input
+                    style={inputStyle}
+                    placeholder="Latitude"
+                    value={customLat}
+                    onChange={(e) => setCustomLat(e.target.value)}
+                  />
+                  <input
+                    style={inputStyle}
+                    placeholder="Longitude"
+                    value={customLng}
+                    onChange={(e) => setCustomLng(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  style={{
+                    background: '#1e293b',
+                    color: '#34d399',
+                    border: '1px solid rgba(52,211,153,0.35)',
+                    borderRadius: '10px',
+                    padding: '8px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Save Location
+                </button>
+              </form>
+            </div>
+
+            {settingsNotice && (
+              <p style={{ margin: 0, fontSize: '12px', color: '#6ee7b7' }}>{settingsNotice}</p>
+            )}
+          </div>
+        )}
 
         {/* Collapsible Circles Management Panel */}
         {showCirclesPanel && (
           <div
             style={{
-              background: 'rgba(15,23,42,0.92)',
+              background: surfaceBg,
               border: '1px solid rgba(52,211,153,0.25)',
               borderRadius: '16px',
               padding: '16px',
@@ -768,6 +1180,7 @@ export default function App() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8' }}>
                   <span>{session.user.email}</span>
                   <button
+                    type="button"
                     onClick={() => supabase.auth.signOut()}
                     style={{
                       background: 'transparent',
@@ -839,6 +1252,7 @@ export default function App() {
                     {circles.map((c) => (
                       <button
                         key={c.id}
+                        type="button"
                         onClick={() => setSelectedCircleId(c.id)}
                         style={{
                           padding: '5px 11px',
@@ -953,6 +1367,7 @@ export default function App() {
           {(['today', 'history'] as TabKey[]).map((key) => (
             <button
               key={key}
+              type="button"
               onClick={() => setTab(key)}
               style={{
                 padding: '8px',
@@ -975,7 +1390,9 @@ export default function App() {
             {/* Next Prayer Hero Card */}
             <div
               style={{
-                background: 'linear-gradient(135deg, #065f46 0%, #0f172a 100%)',
+                background: isMidnight
+                  ? 'linear-gradient(135deg, #09261e 0%, #0b0f17 100%)'
+                  : 'linear-gradient(135deg, #065f46 0%, #0f172a 100%)',
                 border: '1px solid rgba(52,211,153,0.25)',
                 borderRadius: '20px',
                 padding: '20px',
@@ -1045,15 +1462,25 @@ export default function App() {
               </select>
             </div>
 
-            {/* Prayer List with Circle Member Initial Badges */}
+            {settingsNotice && !showSettingsPanel && (
+              <p style={{ margin: 0, fontSize: '12px', color: '#fbbf24' }}>{settingsNotice}</p>
+            )}
+
+            {/* Prayer List with Future Lock & Circle Member Initial Badges */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {PRAYERS.map(({ key, label, arabic }) => {
                 const isDone = checked[key];
+                const prayerTime = times[key];
+                const isFuture = prayerTime.getTime() > now.getTime();
+                const isLocked = isFuture && !travellerMode && !isDone;
                 const isNext = nextPrayerInfo?.key === key;
+
                 return (
                   <button
                     key={key}
+                    type="button"
                     onClick={() => togglePrayer(key)}
+                    aria-disabled={isLocked}
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -1069,9 +1496,10 @@ export default function App() {
                         ? 'rgba(16,185,129,0.16)'
                         : isNext
                         ? 'rgba(52,211,153,0.08)'
-                        : 'rgba(255,255,255,0.04)',
+                        : cardBg,
                       color: '#f8fafc',
-                      cursor: 'pointer',
+                      cursor: isLocked ? 'not-allowed' : 'pointer',
+                      opacity: isLocked ? 0.62 : 1,
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1101,11 +1529,16 @@ export default function App() {
                               Next
                             </span>
                           )}
+                          {isLocked && (
+                            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase' }}>
+                              Upcoming
+                            </span>
+                          )}
                           {members.length > 0 && (
                             <div style={{ display: 'inline-flex', gap: '3px', marginLeft: '4px' }}>
                               {members.map((m) => {
                                 const memberDone = m.completed[key];
-                                const prayerPassed = times[key].getTime() < now.getTime();
+                                const prayerPassed = prayerTime.getTime() < now.getTime();
                                 const isMissed = !memberDone && prayerPassed;
 
                                 return (
@@ -1149,7 +1582,7 @@ export default function App() {
                       </div>
                     </div>
                     <span style={{ fontSize: '15px', fontWeight: 600, color: isDone ? '#a7f3d0' : '#e2e8f0', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatTime(times[key])}
+                      {formatTime(prayerTime)}
                     </span>
                   </button>
                 );
@@ -1159,7 +1592,7 @@ export default function App() {
         ) : (
           <div
             style={{
-              background: 'rgba(255,255,255,0.04)',
+              background: cardBg,
               border: '1px solid rgba(255,255,255,0.08)',
               borderRadius: '16px',
               padding: '16px',
@@ -1183,6 +1616,7 @@ export default function App() {
                 {(['me', 'circle'] as HistoryScope[]).map((scope) => (
                   <button
                     key={scope}
+                    type="button"
                     onClick={() => setHistoryScope(scope)}
                     style={{
                       padding: '4px 10px',
