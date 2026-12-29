@@ -2780,19 +2780,7 @@ export default function App() {
                               <span>{isOpen ? '▾' : '▸'} {monthKey}</span>
                               <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d · {monthDone} prayers</span>
                             </button>
-                            {isOpen && (
-  <div
-    style={{
-      maxHeight: '340px',
-      overflowY: 'auto',
-      overscrollBehavior: 'contain',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '6px',
-      paddingRight: '2px',
-    }}
-  >
-    {visibleDays.map((day) => {
+                            {isOpen && visibleDays.map((day) => {
                               const count = countCompleted(day.completed);
                               return (
                                 <div
@@ -2846,9 +2834,7 @@ export default function App() {
                                   </div>
                                 </div>
                               );
-                            }}
-  </div>
-))}
+                            })}
                           </div>
                         );
                       })}
@@ -2870,82 +2856,9 @@ export default function App() {
                 <div style={{ fontSize: '12px', color: '#94a3b8' }}>
                   Showing history for <strong style={{ color: '#e2e8f0' }}>{selectedCircle.name}</strong>
                 </div>
-                {(() => {
-  const currentMonthKey = todayKey.slice(0, 7);
-  const sortedCircle = [...circleHistory].sort((a, b) => b.date.localeCompare(a.date));
-  const groups = new Map<string, CircleDayHistory[]>();
-  for (const day of sortedCircle) {
-    const mk = day.date.slice(0, 7);
-    if (!groups.has(mk)) groups.set(mk, []);
-    groups.get(mk)!.push(day);
-  }
-  const monthEntries = Array.from(groups.entries());
-  const memberCount = (m: CircleDayHistory['members'][number]) =>
-    typeof m.count === 'number' ? m.count : countCompleted(m.completed);
-  const totalMemberLogs = sortedCircle.reduce(
-    (acc, d) => acc + d.members.reduce((mAcc, m) => mAcc + memberCount(m), 0),
-    0
-  );
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', padding: '0 2px' }}>
-        <span>{sortedCircle.length} days · {totalMemberLogs} member prayers</span>
-        {sortedCircle.length > 31 && (
-          <button
-            type="button"
-            onClick={() => setShowAllHistoryRows((v) => !v)}
-            style={{ background: 'transparent', border: 0, color: activeAccent.bright, fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
-          >
-            {showAllHistoryRows ? 'Compact view' : 'Show all'}
-          </button>
-        )}
-      </div>
-      {monthEntries.map(([monthKey, days]) => {
-        const isCurrentMonth = monthKey === currentMonthKey;
-        const isOpen = expandedHistoryMonths[monthKey] ?? isCurrentMonth;
-        const monthTotal = days.reduce(
-          (acc, d) => acc + d.members.reduce((mAcc, m) => mAcc + memberCount(m), 0),
-          0
-        );
-        const visibleDays = showAllHistoryRows ? days : days.slice(0, 31);
-        return (
-          <div key={monthKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <button
-              type="button"
-              onClick={() => setExpandedHistoryMonths((prev) => ({ ...prev, [monthKey]: !isOpen }))}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                width: '100%',
-                padding: '8px 10px',
-                borderRadius: '10px',
-                border: '1px solid rgba(148,163,184,0.16)',
-                background: 'rgba(15,23,42,0.65)',
-                color: '#e2e8f0',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              <span>{isOpen ? '▾' : '▸'} {monthKey}</span>
-              <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d · {monthTotal} logs</span>
-            </button>
-            {isOpen && (
-  <div
-    style={{
-      maxHeight: '340px',
-      overflowY: 'auto',
-      overscrollBehavior: 'contain',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '6px',
-      paddingRight: '2px',
-    }}
-  >
-    {visibleDays.map((day) => {
-              const isPastDay = day.date < todayKey;
-              return (
+                {circleHistory.map((day) => {
+                  const isPastDay = day.date < todayKey;
+                  return (
                     <div
                       key={day.date}
                       style={{
@@ -3076,16 +2989,7 @@ export default function App() {
                       </div>
                     </div>
                   );
-                }}
-  </div>
-));
-            })}
-          </div>
-        );
-      })}
-    </div>
-  );
-})()}
+                })}
               </div>
             )}
           </div>
