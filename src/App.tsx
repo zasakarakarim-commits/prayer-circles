@@ -38,6 +38,7 @@ type MemberProgress = {
   avatar_url?: string | null;
   completed: Record<PrayerKey, boolean>;
   traveller_mode: boolean;
+  menstrual_mode: boolean;
   schedule?: MemberSchedule;
 };
 
@@ -55,6 +56,7 @@ type CircleDayHistory = {
     count: number;
     completed: Record<PrayerKey, boolean>;
     traveller_mode: boolean;
+    menstrual_mode: boolean;
   }[];
 };
 
@@ -422,6 +424,10 @@ export default function App() {
     return localStorage.getItem(`prayer-traveller-mode-${getLocalDateKey(new Date())}`) === 'true';
   });
 
+  const [menstrualMode, setMenstrualMode] = useState<boolean>(() => {
+    return localStorage.getItem(`prayer-menstrual-mode-${getLocalDateKey(new Date())}`) === 'true';
+  });
+
   const [locationConfig, setLocationConfig] = useState<SavedLocation>(() => {
     try {
       const saved = localStorage.getItem('prayer-location');
@@ -541,6 +547,25 @@ export default function App() {
   }, [travellerMode, todayKey, session?.user?.id]);
 
   useEffect(() => {
+    localStorage.setItem(`prayer-menstrual-mode-${todayKey}`, String(menstrualMode));
+    if (!session?.user) return;
+    (async () => {
+      await supabase.from('menstrual_days').upsert(
+        {
+          user_id: session.user.id,
+          prayer_date: todayKey,
+          enabled: menstrualMode,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,prayer_date' }
+      );
+      if (selectedCircleId) {
+        loadCircleMembers(selectedCircleId);
+      }
+    })();
+  }, [menstrualMode, todayKey, session?.user?.id]);
+
+  useEffect(() => {
     localStorage.setItem('prayer-location', JSON.stringify(locationConfig));
   }, [locationConfig]);
 
@@ -572,6 +597,7 @@ export default function App() {
     const saved = localStorage.getItem(storageKey);
     setChecked(saved ? JSON.parse(saved) : emptyChecks());
     setTravellerMode(localStorage.getItem(`prayer-traveller-mode-${todayKey}`) === 'true');
+    setMenstrualMode(localStorage.getItem(`prayer-menstrual-mode-${todayKey}`) === 'true');
   }, [storageKey, todayKey]);
 
   useEffect(() => {
@@ -1043,18 +1069,23 @@ export default function App() {
       return;
     }
 
-    const [{ data: profiles }, { data: logs }, { data: travellerRows }] = await Promise.all([
-      supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
-      supabase
-        .from('prayer_logs')
-        .select('user_id, prayer_date, prayer_name, status')
-        .in('user_id', userIds)
-        .order('prayer_date', { ascending: false }),
-      supabase
-        .from('traveller_days')
-        .select('user_id, prayer_date, enabled')
-        .in('user_id', userIds),
-    ]);
+    const [{ data: profiles }, { data: logs }, { data: travellerRows }, { data: menstrualRows }] =
+      await Promise.all([
+        supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
+        supabase
+          .from('prayer_logs')
+          .select('user_id, prayer_date, prayer_name, status')
+          .in('user_id', userIds)
+          .order('prayer_date', { ascending: false }),
+        supabase
+          .from('traveller_days')
+          .select('user_id, prayer_date, enabled')
+          .in('user_id', userIds),
+        supabase
+          .from('menstrual_days')
+          .select('user_id, prayer_date, enabled')
+          .in('user_id', userIds),
+      ]);
 
     const profileMap = new Map<string, { display_name: string; avatar_url: string | null }>();
     for (const p of profiles ?? []) {
@@ -1066,6 +1097,9 @@ export default function App() {
 
     const travellerMap = new Map<string, boolean>();
     for (const t of travellerRows ?? []) travellerMap.set(`${t.user_id}:${t.prayer_date}`, Boolean(t.enabled));
+
+    const menstrualMap = new Map<string, boolean>();
+    for (const m of menstrualRows ?? []) menstrualMap.set(`${m.user_id}:${m.prayer_date}`, Boolean(m.enabled));
 
     const dateSet = new Set<string>([todayKey]);
     const dataMap = new Map<string, Map<string, Record<PrayerKey, boolean>>>();
@@ -1097,6 +1131,10 @@ export default function App() {
             uid === session?.user?.id && date === todayKey
               ? travellerMode
               : Boolean(travellerMap.get(`${uid}:${date}`));
+          const isMenstrual =
+            uid === session?.user?.id && date === todayKey
+              ? menstrualMode
+              : Boolean(menstrualMap.get(`${uid}:${date}`));
           const prof = profileMap.get(uid);
           return {
             user_id: uid,
@@ -1108,6 +1146,7 @@ export default function App() {
             count: Object.values(completed).filter(Boolean).length,
             completed,
             traveller_mode: isTraveller,
+            menstrual_mode: isMenstrual,
           };
         }),
       };
@@ -1124,24 +1163,31 @@ export default function App() {
     const userId = session.user.id;
 
     (async () => {
-      const [{ data }, { data: travellerRow }, { data: profileRow }] = await Promise.all([
-        supabase
-          .from('prayer_logs')
-          .select('prayer_name, status')
-          .eq('user_id', userId)
-          .eq('prayer_date', todayKey),
-        supabase
-          .from('traveller_days')
-          .select('enabled')
-          .eq('user_id', userId)
-          .eq('prayer_date', todayKey)
-          .maybeSingle(),
-        supabase
-          .from('profiles')
-          .select('display_name, avatar_url')
-          .eq('id', userId)
-          .maybeSingle(),
-      ]);
+      const [{ data }, { data: travellerRow }, { data: menstrualRow }, { data: profileRow }] =
+        await Promise.all([
+          supabase
+            .from('prayer_logs')
+            .select('prayer_name, status')
+            .eq('user_id', userId)
+            .eq('prayer_date', todayKey),
+          supabase
+            .from('traveller_days')
+            .select('enabled')
+            .eq('user_id', userId)
+            .eq('prayer_date', todayKey)
+            .maybeSingle(),
+          supabase
+            .from('menstrual_days')
+            .select('enabled')
+            .eq('user_id', userId)
+            .eq('prayer_date', todayKey)
+            .maybeSingle(),
+          supabase
+            .from('profiles')
+            .select('display_name, avatar_url')
+            .eq('id', userId)
+            .maybeSingle(),
+        ]);
 
       const next = emptyChecks();
       for (const row of data ?? []) {
@@ -1152,6 +1198,9 @@ export default function App() {
       setChecked(next);
       if (travellerRow) {
         setTravellerMode(Boolean(travellerRow.enabled));
+      }
+      if (menstrualRow) {
+        setMenstrualMode(Boolean(menstrualRow.enabled));
       }
       if (profileRow) {
         const nextName = profileRow.display_name || localStorage.getItem('prayer-display-name') || '';
@@ -1177,7 +1226,7 @@ export default function App() {
         loadCircleHistory(selectedCircleId);
       }
     }
-  }, [tab, historyScope, selectedCircleId, checked, travellerMode, todayKey, displayName]);
+  }, [tab, historyScope, selectedCircleId, checked, travellerMode, menstrualMode, todayKey, displayName]);
 
   useEffect(() => {
     if (!selectedCircleId) {
@@ -1194,6 +1243,7 @@ export default function App() {
     todayKey,
     checked,
     travellerMode,
+    menstrualMode,
     method,
     locationConfig.lat,
     locationConfig.lng,
@@ -1438,25 +1488,35 @@ export default function App() {
       return;
     }
 
-    const [{ data: profiles }, { data: logs }, { data: travellerRows }, { data: scheduleRows }] =
-      await Promise.all([
-        supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
-        supabase
-          .from('prayer_logs')
-          .select('user_id, prayer_name, status')
-          .in('user_id', userIds)
-          .eq('prayer_date', todayKey),
-        supabase
-          .from('traveller_days')
-          .select('user_id, enabled')
-          .in('user_id', userIds)
-          .eq('prayer_date', todayKey),
-        supabase
-          .from('prayer_schedules')
-          .select('user_id, method, lat, lng')
-          .in('user_id', userIds)
-          .eq('prayer_date', todayKey),
-      ]);
+    const [
+      { data: profiles },
+      { data: logs },
+      { data: travellerRows },
+      { data: menstrualRows },
+      { data: scheduleRows },
+    ] = await Promise.all([
+      supabase.from('profiles').select('id, display_name, avatar_url').in('id', userIds),
+      supabase
+        .from('prayer_logs')
+        .select('user_id, prayer_name, status')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
+      supabase
+        .from('traveller_days')
+        .select('user_id, enabled')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
+      supabase
+        .from('menstrual_days')
+        .select('user_id, enabled')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
+      supabase
+        .from('prayer_schedules')
+        .select('user_id, method, lat, lng')
+        .in('user_id', userIds)
+        .eq('prayer_date', todayKey),
+    ]);
 
     const profileMap = new Map<string, { display_name: string; avatar_url: string | null }>();
     for (const p of profiles ?? []) {
@@ -1468,6 +1528,9 @@ export default function App() {
 
     const travellerMap = new Map<string, boolean>();
     for (const t of travellerRows ?? []) travellerMap.set(t.user_id, Boolean(t.enabled));
+
+    const menstrualMap = new Map<string, boolean>();
+    for (const m of menstrualRows ?? []) menstrualMap.set(m.user_id, Boolean(m.enabled));
 
     const scheduleMap = new Map<string, MemberSchedule>();
     for (const s of scheduleRows ?? []) {
@@ -1502,6 +1565,8 @@ export default function App() {
           completed: progressMap.get(uid) ?? emptyChecks(),
           traveller_mode:
             uid === session?.user?.id ? travellerMode : Boolean(travellerMap.get(uid)),
+          menstrual_mode:
+            uid === session?.user?.id ? menstrualMode : Boolean(menstrualMap.get(uid)),
           schedule:
             uid === session?.user?.id
               ? { method, lat: locationConfig.lat, lng: locationConfig.lng }
@@ -1739,6 +1804,7 @@ export default function App() {
               >
                 {todayKey} · {locationConfig.label}
                 {travellerMode ? ' · Traveller' : ''}
+                {menstrualMode ? ' · Cycle' : ''}
               </p>
             </div>
           </div>
@@ -1995,7 +2061,13 @@ export default function App() {
                                   now
                                 )[key];
                                 const prayerPassed = now.getTime() >= memberEnd.getTime();
-                                const isMissed = !memberDone && prayerPassed && !m.traveller_mode;
+                                const isMenstrualMissed =
+                                  !memberDone && prayerPassed && m.menstrual_mode;
+                                const isMissed =
+                                  !memberDone &&
+                                  prayerPassed &&
+                                  !m.traveller_mode &&
+                                  !m.menstrual_mode;
                                 const isSelf = m.user_id === session?.user?.id;
 
                                 return (
@@ -2019,9 +2091,11 @@ export default function App() {
                                     style={{
                                       display: 'inline-flex',
                                       borderRadius: '50%',
-                                      padding: isMissed ? '1px' : 0,
+                                      padding: isMissed || isMenstrualMissed ? '1px' : 0,
                                       border: memberDone
                                         ? `1.5px solid ${activeAccent.bright}`
+                                        : isMenstrualMissed
+                                        ? '1.5px solid #ec4899'
                                         : isMissed
                                         ? '1.5px solid #ef4444'
                                         : '1.5px solid rgba(148,163,184,0.35)',
@@ -2037,6 +2111,8 @@ export default function App() {
                                       bg={
                                         memberDone
                                           ? activeAccent.primary
+                                          : isMenstrualMissed
+                                          ? 'rgba(236,72,153,0.28)'
                                           : isMissed
                                           ? 'rgba(239,68,68,0.28)'
                                           : 'rgba(51,65,85,0.75)'
@@ -2044,6 +2120,8 @@ export default function App() {
                                       color={
                                         memberDone
                                           ? activeAccent.ink
+                                          : isMenstrualMissed
+                                          ? '#f9a8d4'
                                           : isMissed
                                           ? '#fca5a5'
                                           : '#94a3b8'
@@ -2229,8 +2307,9 @@ export default function App() {
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         {day.members.map((m) => {
+                          const menstrualPastDay = isPastDay && m.count < 5 && m.menstrual_mode;
                           const missedPastDay =
-                            isPastDay && m.count < 5 && !m.traveller_mode;
+                            isPastDay && m.count < 5 && !m.traveller_mode && !m.menstrual_mode;
                           return (
                             <div
                               key={m.user_id}
@@ -2247,7 +2326,11 @@ export default function App() {
                                   style={{
                                     display: 'inline-flex',
                                     borderRadius: '50%',
-                                    border: missedPastDay ? '1.5px solid #ef4444' : 'none',
+                                    border: menstrualPastDay
+                                      ? '1.5px solid #ec4899'
+                                      : missedPastDay
+                                      ? '1.5px solid #ef4444'
+                                      : 'none',
                                   }}
                                 >
                                   <Avatar
@@ -2257,6 +2340,8 @@ export default function App() {
                                     bg={
                                       m.count === 5
                                         ? activeAccent.primary
+                                        : menstrualPastDay
+                                        ? 'rgba(236,72,153,0.28)'
                                         : missedPastDay
                                         ? 'rgba(239,68,68,0.28)'
                                         : '#334155'
@@ -2264,6 +2349,8 @@ export default function App() {
                                     color={
                                       m.count === 5
                                         ? activeAccent.ink
+                                        : menstrualPastDay
+                                        ? '#f9a8d4'
                                         : missedPastDay
                                         ? '#fca5a5'
                                         : '#e2e8f0'
@@ -2273,6 +2360,7 @@ export default function App() {
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                   {m.display_name}
                                   {m.traveller_mode ? ' · Traveller' : ''}
+                                  {m.menstrual_mode ? ' · Cycle' : ''}
                                 </span>
                               </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -2284,14 +2372,22 @@ export default function App() {
                                         width: '8px',
                                         height: '8px',
                                         borderRadius: '50%',
-                                        background: m.completed[key] ? activeAccent.primary : '#334155',
+                                        background: m.completed[key]
+                                          ? activeAccent.primary
+                                          : menstrualPastDay
+                                          ? '#ec4899'
+                                          : '#334155',
                                       }}
                                     />
                                   ))}
                                 </div>
                                 <span
                                   style={{
-                                    color: missedPastDay ? '#fca5a5' : activeAccent.softText,
+                                    color: menstrualPastDay
+                                      ? '#f9a8d4'
+                                      : missedPastDay
+                                      ? '#fca5a5'
+                                      : activeAccent.softText,
                                     fontVariantNumeric: 'tabular-nums',
                                   }}
                                 >
@@ -2714,6 +2810,43 @@ export default function App() {
                 }}
               >
                 {travellerMode ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Menstrual Cycle */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '12px',
+                borderRadius: '12px',
+                background: activeTheme.card,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>Menstrual Cycle</div>
+                <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                  Mark unchecked prayers in pink only after their window ends
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenstrualMode((prev) => !prev)}
+                style={{
+                  ...touchBtnBase,
+                  background: menstrualMode ? '#ec4899' : '#1e293b',
+                  color: menstrualMode ? '#fdf2f8' : '#cbd5e1',
+                  border: 'none',
+                  borderRadius: '999px',
+                  padding: '0 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  flexShrink: 0,
+                }}
+              >
+                {menstrualMode ? 'ON' : 'OFF'}
               </button>
             </div>
 
@@ -3446,6 +3579,7 @@ export default function App() {
                             <span style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {m.display_name}
                               {m.traveller_mode ? ' · Traveller' : ''}
+                              {m.menstrual_mode ? ' · Cycle' : ''}
                             </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
