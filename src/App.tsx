@@ -16,6 +16,7 @@ import {
   showNativeNotification,
   checkForApkUpdate,
   openExternalUrl,
+  registerAndroidPushToken,
   type ApkUpdateInfo,
 } from './nativeBridge';
 
@@ -280,11 +281,11 @@ const PRESET_CITIES: { label: string; lat: number; lng: number }[] = [
 const PRAYER_KEYS: PrayerKey[] = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
 
 const PRAYERS: { key: PrayerKey; arabic: string }[] = [
-  { key: 'fajr', arabic: 'الفجر' },
-  { key: 'dhuhr', arabic: 'الظهر' },
-  { key: 'asr', arabic: 'العصر' },
-  { key: 'maghrib', arabic: 'المغرب' },
-  { key: 'isha', arabic: 'العشاء' },
+  { key: 'fajr', arabic: 'Ã˜Â§Ã™â€žÃ™ÂÃ˜Â¬Ã˜Â±' },
+  { key: 'dhuhr', arabic: 'Ã˜Â§Ã™â€žÃ˜Â¸Ã™â€¡Ã˜Â±' },
+  { key: 'asr', arabic: 'Ã˜Â§Ã™â€žÃ˜Â¹Ã˜ÂµÃ˜Â±' },
+  { key: 'maghrib', arabic: 'Ã˜Â§Ã™â€žÃ™â€¦Ã˜ÂºÃ˜Â±Ã˜Â¨' },
+  { key: 'isha', arabic: 'Ã˜Â§Ã™â€žÃ˜Â¹Ã˜Â´Ã˜Â§Ã˜Â¡' },
 ];
 
 const PRAYER_LABELS: Record<PrayerNameLang, Record<PrayerKey, string>> = {
@@ -297,10 +298,10 @@ const PRAYER_LABELS: Record<PrayerNameLang, Record<PrayerKey, string>> = {
   },
   tr: {
     fajr: 'Sabah',
-    dhuhr: 'Öğlen',
-    asr: 'İkindi',
-    maghrib: 'Akşam',
-    isha: 'Yatsı',
+    dhuhr: 'Ãƒâ€“Ã„Å¸len',
+    asr: 'Ã„Â°kindi',
+    maghrib: 'AkÃ…Å¸am',
+    isha: 'YatsÃ„Â±',
   },
 };
 
@@ -727,7 +728,7 @@ export default function App() {
   useEffect(() => {
     if (!nativeAndroid) return;
     getNativeNotificationStatus()
-      .then((status) => setNotificationStatus(status))
+      .then((status) => setNotificationStatus(status.statusText))
       .catch(() => setNotificationStatus('Android notifications ready'));
   }, [nativeAndroid, notificationsEnabled]);
 
@@ -943,6 +944,15 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) return;
+
+    registerAndroidPushToken(userId).catch((err) => {
+      console.error('Failed to register push token:', err);
+    });
+  }, [session?.user?.id]);
+
   const times = useMemo(() => {
     const coordinates = new Coordinates(locationConfig.lat, locationConfig.lng);
     const params = METHODS[method].create();
@@ -1101,7 +1111,7 @@ export default function App() {
             notifiedRef.current.add(key);
             sendAlert(
               `Circle reminder: ${label}`,
-              `${pendingNames.join(', ')} haven't checked off ${label} yet (≤${circleBeforeEndMins} min left on their schedule).`
+              `${pendingNames.join(', ')} haven't checked off ${label} yet (Ã¢â€°Â¤${circleBeforeEndMins} min left on their schedule).`
             );
           }
         }
@@ -2200,9 +2210,9 @@ export default function App() {
                   textOverflow: 'ellipsis',
                 }}
               >
-                {todayKey} · {locationConfig.label}
-                {travellerMode ? ' · Traveller' : ''}
-                {menstrualMode ? ' · Cycle' : ''}
+                {todayKey} Ã‚Â· {locationConfig.label}
+                {travellerMode ? ' Ã‚Â· Traveller' : ''}
+                {menstrualMode ? ' Ã‚Â· Cycle' : ''}
               </p>
             </div>
           </div>
@@ -2305,7 +2315,7 @@ export default function App() {
               color: activeAccent.softText,
             }}
           >
-            iOS tip: Tap <strong>Share → Add to Home Screen</strong> in Safari for full-screen mode.
+            iOS tip: Tap <strong>Share Ã¢â€ â€™ Add to Home Screen</strong> in Safari for full-screen mode.
           </div>
         )}
 
@@ -2478,7 +2488,7 @@ export default function App() {
                           flexShrink: 0,
                         }}
                       >
-                        ✓
+                        Ã¢Å“â€œ
                       </span>
                       <div style={{ textAlign: 'left', minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -2594,7 +2604,7 @@ export default function App() {
                           )}
                         </div>
                         <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                          {arabic} · ends {formatTime(prayerEndTimes[key])}
+                          {arabic} Ã‚Â· ends {formatTime(prayerEndTimes[key])}
                         </div>
                       </div>
                     </div>
@@ -2832,8 +2842,8 @@ export default function App() {
                                 </span>
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                   {m.display_name}
-                                  {m.traveller_mode ? ' · Traveller' : ''}
-                                  {m.menstrual_mode ? ' · Cycle' : ''}
+                                  {m.traveller_mode ? ' Ã‚Â· Traveller' : ''}
+                                  {m.menstrual_mode ? ' Ã‚Â· Cycle' : ''}
                                 </span>
                               </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -2938,7 +2948,7 @@ export default function App() {
                   <div>
                     <div style={{ fontSize: '14px', fontWeight: 700 }}>Qibla</div>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      {Math.round(qiblaBearing)}° N
+                      {Math.round(qiblaBearing)}Ã‚Â° N
                     </div>
                   </div>
                 </button>
@@ -3059,7 +3069,7 @@ export default function App() {
                           fontWeight: 700,
                         }}
                       >
-                        ◎
+                        Ã¢â€”Å½
                       </span>
                       <div>
                         <div style={{ fontSize: '14px', fontWeight: 700 }}>Personal Goal</div>
@@ -3068,7 +3078,7 @@ export default function App() {
                             ? `${personalGoal.selectedPrayers.length} selected prayers`
                             : `${personalGoal.targetCount} prayers / day`}
                           {otherMembersWithGoals.length > 0
-                            ? ` · ${otherMembersWithGoals.length} in circle`
+                            ? ` Ã‚Â· ${otherMembersWithGoals.length} in circle`
                             : ''}
                         </div>
                       </div>
@@ -3115,7 +3125,7 @@ export default function App() {
                     onClick={() => setMoreTool('menu')}
                     style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
                   >
-                    ← Back
+                    Ã¢â€ Â Back
                   </button>
                   <strong>Personal Goal</strong>
                   <span style={{ width: '48px' }} />
@@ -3221,7 +3231,7 @@ export default function App() {
                               fontWeight: 700,
                             }}
                           >
-                            {selected ? '✓ ' : ''}
+                            {selected ? 'Ã¢Å“â€œ ' : ''}
                             {getPrayerLabel(key)}
                           </button>
                         );
@@ -3424,7 +3434,7 @@ export default function App() {
                     onClick={() => setMoreTool('menu')}
                     style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
                   >
-                    ← Back
+                    Ã¢â€ Â Back
                   </button>
                   <strong>Qibla Compass</strong>
                   <span style={{ width: '48px' }} />
@@ -3582,11 +3592,11 @@ export default function App() {
                       Aligned with Qibla
                     </div>
                   ) : null}
-                  Qibla bearing: <strong>{Math.round(qiblaBearing)}°</strong> from true North
+                  Qibla bearing: <strong>{Math.round(qiblaBearing)}Ã‚Â°</strong> from true North
                   <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
                     {deviceHeading === null
                       ? 'Static bearing shown. Enable live compass on mobile.'
-                      : `Live heading: ${Math.round(deviceHeading)}°`}
+                      : `Live heading: ${Math.round(deviceHeading)}Ã‚Â°`}
                   </div>
                 </div>
 
@@ -3630,7 +3640,7 @@ export default function App() {
                       onClick={() => setMoreTool('menu')}
                       style={{ ...touchBtnBase, background: 'transparent', border: 'none', color: activeAccent.bright, fontSize: '13px', fontWeight: 600 }}
                     >
-                      ← Back
+                      Ã¢â€ Â Back
                     </button>
                     <strong>Tasbih Counter</strong>
                     <button
@@ -3724,7 +3734,7 @@ export default function App() {
                     >
                       {targetReached
                         ? `Target reached! (${tasbihTarget})`
-                        : `Tap to count${tasbihTarget > 0 ? ` · Target ${tasbihTarget}` : ''}`}
+                        : `Tap to count${tasbihTarget > 0 ? ` Ã‚Â· Target ${tasbihTarget}` : ''}`}
                     </span>
                   </button>
 
@@ -4145,7 +4155,7 @@ export default function App() {
                     fontWeight: 700,
                   }}
                 >
-                  ← Settings
+                  Ã¢â€ Â Settings
                 </button>
               )}
               <button
@@ -4179,12 +4189,12 @@ export default function App() {
                     {
                       key: 'appearance',
                       title: 'Appearance',
-                      subtitle: `${THEMES[theme].label} · ${ACCENTS[accent].label} · ${prayerNameLang.toUpperCase()}`,
+                      subtitle: `${THEMES[theme].label} Ã‚Â· ${ACCENTS[accent].label} Ã‚Â· ${prayerNameLang.toUpperCase()}`,
                     },
                     {
                       key: 'prayer',
                       title: 'Prayer & Modes',
-                      subtitle: `${travellerMode ? 'Traveller ON' : 'Traveller OFF'} · ${menstrualMode ? 'Cycle ON' : 'Cycle OFF'}`,
+                      subtitle: `${travellerMode ? 'Traveller ON' : 'Traveller OFF'} Ã‚Â· ${menstrualMode ? 'Cycle ON' : 'Cycle OFF'}`,
                     },
                     {
                       key: 'notifications',
@@ -4219,7 +4229,7 @@ export default function App() {
                       <div style={{ fontSize: '14px', fontWeight: 600 }}>{item.title}</div>
                       <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>{item.subtitle}</div>
                     </div>
-                    <span style={{ color: '#94a3b8', fontSize: '16px' }}>→</span>
+                    <span style={{ color: '#94a3b8', fontSize: '16px' }}>Ã¢â€ â€™</span>
                   </button>
                 ))}
               </div>
@@ -4618,7 +4628,7 @@ export default function App() {
                         }}
                       >
                         <TurkishFlagIcon size={15} />
-                        <span>Türkçe</span>
+                        <span>TÃƒÂ¼rkÃƒÂ§e</span>
                       </button>
                     </div>
                   </div>
@@ -5322,8 +5332,8 @@ export default function App() {
                             />
                             <span style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {m.display_name}
-                              {m.traveller_mode ? ' · Traveller' : ''}
-                              {m.menstrual_mode ? ' · Cycle' : ''}
+                              {m.traveller_mode ? ' Ã‚Â· Traveller' : ''}
+                              {m.menstrual_mode ? ' Ã‚Â· Cycle' : ''}
                             </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -5352,7 +5362,7 @@ export default function App() {
                                     justifyContent: 'center',
                                   }}
                                 >
-                                  ×
+                                  Ãƒâ€”
                                 </button>
                               )}
                           </div>

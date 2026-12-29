@@ -1,177 +1,250 @@
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+﻿import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { PushNotifications } from '@capacitor/push-notifications';
+import { supabase } from './supabase';
 
-export type ApkUpdateInfo = {
-  versionCode: number;
-  versionName: string;
-  apkUrl: string;
-};
+const PRAYER_CHANNEL_ID = 'prayer-times';
+const DEFAULT_RELEASE_URL =
+  (import.meta.env.VITE_RELEASE_MANIFEST_URL as string | undefined) ?? '';
 
-export type NativePrayerAlert = {
+export interface NativeNotificationStatus {
+  granted: boolean;
+  permission: NotificationPermission | 'prompt' | 'unsupported';
+  statusText: string;
+}
+
+export interface ScheduledPrayerAlertInput {
   id: number;
   title: string;
   body: string;
   at: Date;
-};
+}
 
-const CHANNEL_ID = 'prayer-times';
-const LOCAL_VERSION_CODE = 1; // Verhoog dit bij een nieuwe release als je wilt vergelijken
-const VERSION_JSON_URL =
-  'https://github.com/zasakarakarim-commits/prayer-circles/releases/latest/download/release-version.json';
+export interface ApkUpdateInfo {
+  hasUpdate: boolean;
+  granted?: boolean;
+  statusText?: string;
+  versionCode: number;
+  versionName: string;
+  apkUrl: string;
+}
+
+interface ReleaseVersionManifest {
+  versionCode?: number;
+  versionName?: string;
+  apkUrl?: string;
+}
 
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
-async function ensureAndroidChannel(): Promise<void> {
+export async function ensureAndroidChannel(): Promise<void> {
   if (!isNativeAndroid()) return;
+
   try {
     await LocalNotifications.createChannel({
-      id: CHANNEL_ID,
-      name: 'Prayer Times',
-      description: 'Prayer start and reminder alerts',
-      importance: 4,
+      id: PRAYER_CHANNEL_ID,
+      name: 'Prayer Reminders',
+      description: 'Prayer times and nudge alerts',
+      importance: 5,
       visibility: 1,
+      vibration: true,
     });
   } catch {
-    // Kanaal bestaat mogelijk al
+    // Channel may already exist on the device
   }
 }
 
-export async function getNativeNotificationStatus(): Promise<string> {
-  if (!isNativeAndroid()) {
-    if (typeof Notification === 'undefined') return 'Not supported on this device';
-    if (Notification.permission === 'granted') return 'Permission granted';
-    if (Notification.permission === 'denied') return 'Blocked in browser settings';
-    return 'Permission not requested yet';
-  }
-
-  try {
-    const status = await LocalNotifications.checkPermissions();
-    if (status.display === 'granted') return 'Permission granted (Android)';
-    if (status.display === 'denied') return 'Blocked in Android settings';
-    return 'Permission not requested yet';
-  } catch {
-    return 'Android notifications ready';
-  }
-}
-
-export async function requestNativeNotificationPermissions(): Promise<{
-  granted: boolean;
-  statusText: string;
-}> {
-  if (!isNativeAndroid()) {
-    if (typeof Notification === 'undefined') {
-      return { granted: false, statusText: 'Not supported on this device' };
-    }
-    const perm = await Notification.requestPermission();
+export async function getNativeNotificationStatus(): Promise<NativeNotificationStatus> {
+  if (isNativeAndroid()) {
+    const perm = await LocalNotifications.checkPermissions();
+    const granted = perm.display === 'granted';
+    const permission: NativeNotificationStatus['permission'] = granted
+      ? 'granted'
+      : perm.display === 'denied'
+        ? 'denied'
+        : 'prompt';
     return {
-      granted: perm === 'granted',
-      statusText: perm === 'granted' ? 'Permission granted' : 'Permission not granted',
+      granted,
+      permission,
+      statusText: granted ? 'Enabled' : perm.display === 'denied' ? 'Blocked' : 'Not enabled',
     };
   }
 
-  await ensureAndroidChannel();
-  const res = await LocalNotifications.requestPermissions();
-  const granted = res.display === 'granted';
+  if (typeof Notification === 'undefined') {
+    return { granted: false, permission: 'unsupported', statusText: 'Unsupported' };
+  }
+
+  const permission = Notification.permission;
+  const granted = permission === 'granted';
   return {
     granted,
-    statusText: granted ? 'Permission granted (Android)' : 'Blocked in Android settings',
+    permission,
+    statusText: granted ? 'Enabled' : permission === 'denied' ? 'Blocked' : 'Not enabled',
   };
 }
 
-export async function scheduleNativePrayerAlerts(
-  alerts: NativePrayerAlert[],
-  enabled: boolean
-): Promise<void> {
-  if (!isNativeAndroid()) return;
-
-  const ids = alerts.map((a) => ({ id: a.id }));
-  try {
-    await LocalNotifications.cancel({ notifications: ids });
-  } catch {
-    // negeer als er nog niets gepland staat
+export async function requestNativeNotificationPermissions(): Promise<NativeNotificationStatus> {
+  if (isNativeAndroid()) {
+    await LocalNotifications.requestPermissions();
+    return getNativeNotificationStatus();
   }
 
-  if (!enabled) return;
-  await ensureAndroidChannel();
-
-  const nowMs = Date.now();
-  const upcoming = alerts
-    .filter((a) => a.at.getTime() > nowMs)
-    .map((a) => ({
-      id: a.id,
-      title: a.title,
-      body: a.body,
-      channelId: CHANNEL_ID,
-      schedule: {
-        at: a.at,
-        allowWhileIdle: true,
-      },
-    }));
-
-  if (upcoming.length > 0) {
-    await LocalNotifications.schedule({ notifications: upcoming });
+  if (typeof Notification === 'undefined') {
+    return { granted: false, permission: 'unsupported', statusText: 'Unsupported' };
   }
+
+  await Notification.requestPermission();
+  return getNativeNotificationStatus();
 }
 
-export async function showNativeNotification(title: string, body: string): Promise<void> {
-  if (isNativeAndroid()) {
-    await ensureAndroidChannel();
-    await LocalNotifications.schedule({
-      notifications: [
-        {
-          id: Math.floor(Date.now() % 2147483647),
-          title,
-          body,
-          channelId: CHANNEL_ID,
-        },
-      ],
-    });
+export async function showNativeNotification(
+  title: string,
+  body: string,
+  id = Math.floor(Date.now() % 2147483647)
+): Promise<void> {
+  if (!isNativeAndroid()) {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    }
     return;
   }
 
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification(title, { body, icon: '/icon-192.png' });
-    } catch {
-      // negeer beperkte browsers
-    }
+  const status = await getNativeNotificationStatus();
+  if (!status.granted) {
+    const req = await requestNativeNotificationPermissions();
+    if (!req.granted) return;
   }
+
+  await ensureAndroidChannel();
+
+  await LocalNotifications.schedule({
+    notifications: [
+      {
+        id,
+        title,
+        body,
+        channelId: PRAYER_CHANNEL_ID,
+        schedule: { at: new Date(Date.now() + 250) },
+      },
+    ],
+  });
 }
 
-export async function checkForApkUpdate(): Promise<ApkUpdateInfo | null> {
-  if (!isNativeAndroid()) return null;
-  if (VERSION_JSON_URL.includes('JOUW_USER')) return null;
+export async function scheduleNativePrayerAlerts(
+  alerts: ScheduledPrayerAlertInput[],
+  enabled = true
+): Promise<void> {
+  if (!isNativeAndroid() || !enabled) return;
+
+  const status = await getNativeNotificationStatus();
+  if (!status.granted) return;
+
+  await ensureAndroidChannel();
+
+  const pending = await LocalNotifications.getPending();
+  if (pending.notifications.length > 0) {
+    await LocalNotifications.cancel({ notifications: pending.notifications });
+  }
+
+  const futureAlerts = alerts.filter((a) => a.at.getTime() > Date.now());
+  if (futureAlerts.length === 0) return;
+
+  await LocalNotifications.schedule({
+    notifications: futureAlerts.map((a) => ({
+      id: a.id,
+      title: a.title,
+      body: a.body,
+      channelId: PRAYER_CHANNEL_ID,
+      schedule: { at: a.at, allowWhileIdle: true },
+    })),
+  });
+}
+
+export async function fetchReleaseMetadata<T>(url: string): Promise<T> {
+  if (isNativeAndroid()) {
+    const res = await CapacitorHttp.get({
+      url,
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Release check failed with HTTP ${res.status}`);
+    }
+    return (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as T;
+  }
+
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`Release check failed with HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function checkForApkUpdate(
+  manifestUrl = DEFAULT_RELEASE_URL,
+  currentVersionCode = 1
+): Promise<ApkUpdateInfo | null> {
+  if (!manifestUrl) return null;
 
   try {
-    const res = await CapacitorHttp.get({
-      url: `${VERSION_JSON_URL}?t=${Date.now()}`,
-    });
-    if (res.status < 200 || res.status >= 300) return null;
+    const manifest = await fetchReleaseMetadata<ReleaseVersionManifest>(manifestUrl);
+    const remoteCode = Number(manifest.versionCode ?? 0);
+    const remoteName = String(manifest.versionName ?? '');
+    const apkUrl = String(manifest.apkUrl ?? '');
 
-    const data = (
-      typeof res.data === 'string' ? JSON.parse(res.data) : res.data
-    ) as Partial<ApkUpdateInfo>;
+    if (!remoteCode || !apkUrl) return null;
 
-    if (
-      typeof data.versionCode === 'number' &&
-      typeof data.versionName === 'string' &&
-      typeof data.apkUrl === 'string' &&
-      data.versionCode > LOCAL_VERSION_CODE
-    ) {
-      return {
-        versionCode: data.versionCode,
-        versionName: data.versionName,
-        apkUrl: data.apkUrl,
-      };
-    }
-  } catch (err) {
-    console.warn('Update check failed:', err);
+    return {
+      hasUpdate: remoteCode > currentVersionCode,
+      versionCode: remoteCode,
+      versionName: remoteName,
+      apkUrl,
+    };
+  } catch {
+    return null;
   }
-  return null;
 }
 
-export async function openExternalUrl(url: string): Promise<void> {
+export async function openExternalUrl(url: string, _target?: string): Promise<void> {
+  if (isNativeAndroid()) {
+    window.open(url, '_system');
+    return;
+  }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function registerAndroidPushToken(userId: string): Promise<void> {
+  if (!isNativeAndroid()) return;
+
+  const perm = await PushNotifications.requestPermissions();
+  if (perm.receive !== 'granted') return;
+
+  await ensureAndroidChannel();
+
+  await PushNotifications.removeAllListeners();
+
+  PushNotifications.addListener('registration', async ({ value: token }) => {
+    await supabase.from('device_tokens').upsert(
+      {
+        user_id: userId,
+        token,
+        platform: 'android',
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id,token' }
+    );
+  });
+
+  PushNotifications.addListener('registrationError', (err) => {
+    console.error('Push registration failed:', err);
+  });
+
+  PushNotifications.addListener('pushNotificationReceived', async (notification) => {
+    const title = notification.title ?? 'Prayer Nudge';
+    const body = notification.body ?? 'Someone sent you a reminder.';
+    await showNativeNotification(title, body);
+  });
+
+  await PushNotifications.register();
 }
