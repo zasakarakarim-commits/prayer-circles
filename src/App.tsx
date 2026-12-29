@@ -859,6 +859,27 @@ export default function App() {
   }, [storageKey, todayKey]);
 
   useEffect(() => {
+    if (!session?.user) return;
+    let cancelled = false;
+    (async function fetchActiveDayLogs() {
+      const { data } = await supabase
+        .from('prayer_logs')
+        .select('prayer_name, status')
+        .eq('user_id', session.user.id)
+        .eq('prayer_date', activeDateKey);
+      if (cancelled || !data || data.length === 0) return;
+      setChecked((prev) => {
+        const next = { ...prev };
+        for (const row of data) {
+          if (row.prayer_name && row.status) next[row.prayer_name as PrayerKey] = row.status as PrayerStatus;
+        }
+        return next;
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [activeDateKey, session?.user?.id]);
+
+  useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(checked));
   }, [checked, storageKey]);
 
@@ -4033,23 +4054,30 @@ export default function App() {
       >
           {tab === 'today' && showYesterdayOption && (
             <div
+              onClick={(e) => e.stopPropagation()}
               style={{
+                pointerEvents: 'auto',
                 position: 'absolute',
-                bottom: 'calc(100% + 8px)',
-                left: '6px',
-                padding: '6px 10px',
+                bottom: 'calc(100% + 10px)',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                padding: '8px 12px',
                 borderRadius: '12px',
                 background: '#0f172a',
-                border: '1px solid rgba(255,255,255,0.16)',
-                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                zIndex: 50,
+                border: '1px solid rgba(255,255,255,0.22)',
+                boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
+                zIndex: 60,
               }}
             >
               <button
                 type="button"
-                onClick={() => {
-                  setDateOffset(isViewingYesterday ? 0 : -1);
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const nextOffset = isViewingYesterday ? 0 : -1;
+                  setDateOffset(nextOffset);
                   setShowYesterdayOption(false);
+                  showToast(nextOffset === -1 ? `Viewing Yesterday (${yesterdayKey})` : `Back to Today (${todayKey})`);
                 }}
                 style={{ background: 'transparent', border: 0, color: '#e2e8f0', fontSize: '12px', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
               >
