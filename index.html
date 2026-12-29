@@ -2,20 +2,27 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Prayer Circles</title>
 
-    <link rel="manifest" href="/manifest.json" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-
+    <meta name="description" content="Mobile-friendly PWA for tracking daily prayers with your circle." />
+    <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#090d16" />
+
+    <!-- PWA / iOS Home Screen -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Prayer Circles" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+    <!-- Icons -->
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   </head>
-  <body>
+  <body style="margin: 0; background: #090d16; color: #f8fafc;">
     <div id="root"></div>
+    <noscript>Enable JavaScript to use Prayer Circles.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
