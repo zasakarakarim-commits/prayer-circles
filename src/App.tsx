@@ -888,9 +888,7 @@ export default function App() {
     }
 
     const travellerMap = new Map<string, boolean>();
-    for (const t of travellerRows ?? []) {
-      travellerMap.set(`${t.user_id}:${t.prayer_date}`, Boolean(t.enabled));
-    }
+    for (const t of travellerRows ?? []) travellerMap.set(`${t.user_id}:${t.prayer_date}`, Boolean(t.enabled));
 
     const dateSet = new Set<string>([todayKey]);
     const dataMap = new Map<string, Map<string, Record<PrayerKey, boolean>>>();
@@ -1477,7 +1475,7 @@ export default function App() {
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
         paddingTop: 'calc(14px + env(safe-area-inset-top))',
-        paddingBottom: 'calc(88px + env(safe-area-inset-bottom))',
+        paddingBottom: 'calc(96px + env(safe-area-inset-bottom))',
         paddingLeft: 'calc(14px + env(safe-area-inset-left))',
         paddingRight: 'calc(14px + env(safe-area-inset-right))',
         display: 'flex',
@@ -2095,50 +2093,127 @@ export default function App() {
         )}
       </div>
 
-      {/* Fixed Thumb-Zone Bottom Tab Bar */}
+      {/* Floating Native-Style Bottom Tab Dock */}
       <nav
+        aria-label="Primary navigation"
         style={{
           position: 'fixed',
-          bottom: 0,
-          left: 0,
-          right: 0,
+          bottom: 'calc(10px + env(safe-area-inset-bottom))',
+          left: 'calc(14px + env(safe-area-inset-left))',
+          right: 'calc(14px + env(safe-area-inset-right))',
           zIndex: 30,
-          background: activeTheme.surface,
-          backdropFilter: 'blur(14px)',
-          borderTop: `1px solid ${activeTheme.border}`,
-          paddingBottom: 'env(safe-area-inset-bottom)',
           display: 'flex',
           justifyContent: 'center',
+          pointerEvents: 'none',
         }}
       >
         <div
           style={{
+            pointerEvents: 'auto',
+            position: 'relative',
             width: '100%',
-            maxWidth: '440px',
+            maxWidth: '340px',
             display: 'grid',
             gridTemplateColumns: '1fr 1fr',
-            gap: '8px',
-            padding: '6px 12px',
+            padding: '4px',
+            borderRadius: '999px',
+            background: activeTheme.surface,
+            backdropFilter: 'blur(18px)',
+            WebkitBackdropFilter: 'blur(18px)',
+            border: `1px solid ${activeTheme.border}`,
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.42)',
           }}
         >
-          {(['today', 'history'] as TabKey[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              style={{
-                ...touchBtnBase,
-                borderRadius: '12px',
-                border: 'none',
-                background: tab === key ? activeAccent.primary : 'transparent',
-                color: tab === key ? activeAccent.ink : '#cbd5e1',
-                fontWeight: 700,
-                fontSize: '14px',
-              }}
-            >
-              {key === 'today' ? 'Today' : 'History'}
-            </button>
-          ))}
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: '4px',
+              bottom: '4px',
+              left: '4px',
+              width: 'calc(50% - 4px)',
+              borderRadius: '999px',
+              background: activeAccent.tintBg,
+              border: `1px solid ${activeAccent.tintBorder}`,
+              transform: tab === 'today' ? 'translateX(0%)' : 'translateX(100%)',
+              transition: 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          />
+
+          {(
+            [
+              {
+                key: 'today',
+                label: 'Today',
+                icon: (
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                  </svg>
+                ),
+              },
+              {
+                key: 'history',
+                label: 'History',
+                icon: (
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                ),
+              },
+            ] as const
+          ).map(({ key, label, icon }) => {
+            const active = tab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setTab(key)}
+                style={{
+                  ...touchBtnBase,
+                  position: 'relative',
+                  zIndex: 1,
+                  minHeight: '46px',
+                  borderRadius: '999px',
+                  border: 'none',
+                  background: 'transparent',
+                  color: active ? activeAccent.bright : '#94a3b8',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '7px',
+                  fontWeight: active ? 700 : 600,
+                  fontSize: '13px',
+                  letterSpacing: '-0.01em',
+                  transition: 'color 0.18s ease',
+                }}
+              >
+                {icon}
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </div>
       </nav>
 
