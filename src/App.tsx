@@ -3292,13 +3292,13 @@ export default function App() {
                   <span style={{ width: '48px' }} />
                 </div>
 
-                {/* Redesigned Compass Dial */}
+                                {/* Centered Compass Dial */}
                 <div
                   style={{
                     width: '248px',
                     height: '248px',
                     borderRadius: '50%',
-                    padding: '10px',
+                    boxSizing: 'border-box',
                     background: isAlignedWithQibla
                       ? 'radial-gradient(circle, rgba(34,197,94,0.22) 0%, rgba(2,6,23,0.9) 72%)'
                       : `radial-gradient(circle, ${activeAccent.tintBg} 0%, rgba(2,6,23,0.92) 72%)`,
@@ -3309,30 +3309,33 @@ export default function App() {
                       ? '0 0 36px rgba(34,197,94,0.38), inset 0 0 24px rgba(34,197,94,0.16)'
                       : `0 18px 40px rgba(0,0,0,0.45), inset 0 0 22px rgba(255,255,255,0.04)`,
                     position: 'relative',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
+                    overflow: 'hidden',
                     transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
                   }}
                 >
                   <svg
-                    width="228"
-                    height="228"
-                    viewBox="0 0 228 228"
-                    style={{ position: 'absolute', inset: '10px', pointerEvents: 'none' }}
+                    viewBox="0 0 244 244"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      display: 'block',
+                      pointerEvents: 'none',
+                    }}
                   >
                     <circle
-                      cx="114"
-                      cy="114"
-                      r="108"
+                      cx="122"
+                      cy="122"
+                      r="114"
                       fill="none"
                       stroke="rgba(255,255,255,0.08)"
                       strokeWidth="1.5"
                     />
                     <circle
-                      cx="114"
-                      cy="114"
-                      r="86"
+                      cx="122"
+                      cy="122"
+                      r="92"
                       fill="none"
                       stroke="rgba(255,255,255,0.06)"
                       strokeWidth="1"
@@ -3343,15 +3346,15 @@ export default function App() {
                       const isMajor = angle % 90 === 0;
                       const isMedium = angle % 30 === 0 && !isMajor;
                       const rad = ((angle - 90) * Math.PI) / 180;
-                      const rOuter = 104;
-                      const rInner = isMajor ? 91 : isMedium ? 95 : 99;
+                      const rOuter = 110;
+                      const rInner = isMajor ? 97 : isMedium ? 101 : 105;
                       return (
                         <line
                           key={i}
-                          x1={114 + rInner * Math.cos(rad)}
-                          y1={114 + rInner * Math.sin(rad)}
-                          x2={114 + rOuter * Math.cos(rad)}
-                          y2={114 + rOuter * Math.sin(rad)}
+                          x1={122 + rInner * Math.cos(rad)}
+                          y1={122 + rInner * Math.sin(rad)}
+                          x2={122 + rOuter * Math.cos(rad)}
+                          y2={122 + rOuter * Math.sin(rad)}
                           stroke={
                             isMajor
                               ? angle === 0
@@ -3366,16 +3369,16 @@ export default function App() {
                         />
                       );
                     })}
-                    <text x="114" y="29" textAnchor="middle" fill="#f87171" fontSize="13" fontWeight="800">
+                    <text x="122" y="34" textAnchor="middle" dominantBaseline="central" fill="#f87171" fontSize="13" fontWeight="800">
                       N
                     </text>
-                    <text x="199" y="119" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                    <text x="210" y="122" textAnchor="middle" dominantBaseline="central" fill="#94a3b8" fontSize="11" fontWeight="700">
                       E
                     </text>
-                    <text x="114" y="207" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                    <text x="122" y="210" textAnchor="middle" dominantBaseline="central" fill="#94a3b8" fontSize="11" fontWeight="700">
                       S
                     </text>
-                    <text x="29" y="119" textAnchor="middle" fill="#94a3b8" fontSize="11" fontWeight="700">
+                    <text x="34" y="122" textAnchor="middle" dominantBaseline="central" fill="#94a3b8" fontSize="11" fontWeight="700">
                       W
                     </text>
                   </svg>
@@ -3383,36 +3386,39 @@ export default function App() {
                   {/* Rotating Qibla Needle */}
                   <div
                     style={{
-                      width: '100%',
-                      height: '100%',
-                      position: 'relative',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
+                      position: 'absolute',
+                      inset: 0,
+                      transformOrigin: '50% 50%',
                       transform: `rotate(${qiblaDelta}deg)`,
                       transition: 'transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)',
+                      pointerEvents: 'none',
                     }}
                   >
                     <svg
-                      width="44"
-                      height="170"
-                      viewBox="0 0 44 170"
-                      style={{ overflow: 'visible', filter: isAlignedWithQibla ? 'drop-shadow(0 0 10px rgba(74,222,128,0.8))' : `drop-shadow(0 0 10px ${activeAccent.primary})` }}
+                      viewBox="0 0 244 244"
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        display: 'block',
+                        filter: isAlignedWithQibla
+                          ? 'drop-shadow(0 0 10px rgba(74,222,128,0.8))'
+                          : `drop-shadow(0 0 10px ${activeAccent.primary})`,
+                      }}
                     >
                       {/* Forward needle pointing to Qibla */}
                       <polygon
-                        points="22,8 30,85 22,74 14,85"
+                        points="122,46 130,122 122,111 114,122"
                         fill={isAlignedWithQibla ? '#4ade80' : activeAccent.bright}
                       />
                       {/* Tail needle */}
                       <polygon
-                        points="22,158 28,85 22,94 16,85"
+                        points="122,198 128,122 122,131 116,122"
                         fill="rgba(148,163,184,0.35)"
                       />
                       {/* Kaaba badge at tip */}
                       <rect
-                        x="15"
-                        y="-2"
+                        x="115"
+                        y="32"
                         width="14"
                         height="14"
                         rx="3"
@@ -3421,10 +3427,10 @@ export default function App() {
                         strokeWidth="1.8"
                       />
                       <line
-                        x1="16"
-                        y1="3"
-                        x2="28"
-                        y2="3"
+                        x1="116"
+                        y1="37"
+                        x2="128"
+                        y2="37"
                         stroke={isAlignedWithQibla ? '#4ade80' : '#fbbf24'}
                         strokeWidth="1.6"
                       />
@@ -3435,15 +3441,21 @@ export default function App() {
                   <div
                     style={{
                       position: 'absolute',
+                      top: '50%',
+                      left: '50%',
                       width: '18px',
                       height: '18px',
+                      marginLeft: '-9px',
+                      marginTop: '-9px',
                       borderRadius: '50%',
                       background: isAlignedWithQibla ? '#22c55e' : activeAccent.primary,
                       border: '3px solid #090d16',
                       boxShadow: '0 0 10px rgba(0,0,0,0.6)',
+                      pointerEvents: 'none',
                     }}
                   />
                 </div>
+
 
                 <div style={{ textAlign: 'center', fontSize: '13px', color: '#e2e8f0' }}>
                   {isAlignedWithQibla ? (
