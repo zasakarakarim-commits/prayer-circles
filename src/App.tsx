@@ -1770,7 +1770,7 @@ export default function App() {
     const isFuture = times[key].getTime() > now.getTime();
     const isPastWindow = now.getTime() >= prayerEndTimes[key].getTime();
 
-    if (isFuture && !travellerMode && !isCompletedStatus(current)) {
+    if (!isViewingYesterday && isFuture && !travellerMode && !isCompletedStatus(current)) {
       const msg = `${getPrayerLabel(key)} hasn't started yet. Enable Traveller Mode in Settings to check it off early.`;
       setSettingsNotice(msg);
       showToast(msg);
@@ -2221,32 +2221,7 @@ export default function App() {
                   textOverflow: 'ellipsis',
                 }}
               >
-                <span
-                  onClick={() => {
-                    if (isViewingYesterday) {
-                      setDateOffset(0);
-                      setShowYesterdayOption(false);
-                    } else {
-                      setShowYesterdayOption((prev) => !prev);
-                    }
-                  }}
-                  style={{ cursor: 'pointer', textDecoration: isViewingYesterday ? 'underline' : 'none' }}
-                >
-                  {isViewingYesterday ? `Yesterday (${activeDateKey})` : todayKey}
-                </span>
-                {!isViewingYesterday && showYesterdayOption && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDateOffset(-1);
-                      setShowYesterdayOption(false);
-                    }}
-                    style={{ marginLeft: '6px', padding: '1px 6px', fontSize: '10px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.08)', color: '#e2e8f0', cursor: 'pointer' }}
-                  >
-                    Yesterday
-                  </button>
-                )}
-                {' · '}{locationConfig.label}
+                {isViewingYesterday ? `Yesterday (${activeDateKey})` : todayKey} · {locationConfig.label}
                 {travellerMode ? '· Traveller' : ''}
                 {menstrualMode ? '· Cycle' : ''}
               </p>
@@ -4056,6 +4031,32 @@ export default function App() {
           pointerEvents: 'none',
         }}
       >
+          {tab === 'today' && showYesterdayOption && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 'calc(100% + 8px)',
+                left: '6px',
+                padding: '6px 10px',
+                borderRadius: '12px',
+                background: '#0f172a',
+                border: '1px solid rgba(255,255,255,0.16)',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                zIndex: 50,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setDateOffset(isViewingYesterday ? 0 : -1);
+                  setShowYesterdayOption(false);
+                }}
+                style={{ background: 'transparent', border: 0, color: '#e2e8f0', fontSize: '12px', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+              >
+                {isViewingYesterday ? `Back to Today (${todayKey})` : `Yesterday (${yesterdayKey})`}
+              </button>
+            </div>
+          )}
         <div
           style={{
             pointerEvents: 'auto',
