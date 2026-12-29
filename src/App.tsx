@@ -2727,74 +2727,119 @@ export default function App() {
                   No saved days yet. Check off prayers on the Today tab and they will appear here.
                 </p>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {history.map((day) => {
-                    const count = countCompleted(day.completed);
-                    return (
-                      <div
-                        key={day.date}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '10px 12px',
-                          borderRadius: '12px',
-                          background:
-                            day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
-                          border:
-                            day.date === todayKey
-                              ? `1px solid ${activeAccent.tintBorder}`
-                              : '1px solid transparent',
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
-                            {formatDayLabel(day.date)}
-                          </div>
-                          <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                          <div style={{ display: 'flex', gap: '4px' }}>
-                            {PRAYERS.map(({ key }) => {
-                              const label = getPrayerLabel(key);
-                              const st = day.completed[key];
+                {(() => {
+                  const currentMonthKey = todayKey.slice(0, 7);
+                  const groups = new Map<string, DayHistory[]>();
+                  for (const day of history) {
+                    const mk = day.date.slice(0, 7);
+                    if (!groups.has(mk)) groups.set(mk, []);
+                    groups.get(mk)!.push(day);
+                  }
+                  const monthEntries = Array.from(groups.entries());
+                  const totalPrayersLogged = history.reduce((acc, d) => acc + countCompleted(d.completed), 0);
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', padding: '0 2px' }}>
+                        <span>{history.length} days · {totalPrayersLogged} completed</span>
+                        {history.length > 31 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllHistoryRows((v) => !v)}
+                            style={{ background: 'transparent', border: 0, color: activeAccent.bright, fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                          >
+                            {showAllHistoryRows ? 'Compact view' : 'Show all'}
+                          </button>
+                        )}
+                      </div>
+                      {monthEntries.map(([monthKey, days]) => {
+                        const isCurrentMonth = monthKey === currentMonthKey;
+                        const isOpen = expandedHistoryMonths[monthKey] ?? isCurrentMonth;
+                        const monthDone = days.reduce((acc, d) => acc + countCompleted(d.completed), 0);
+                        const visibleDays = showAllHistoryRows ? days : days.slice(0, 31);
+                        return (
+                          <div key={monthKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedHistoryMonths((prev) => ({ ...prev, [monthKey]: !isOpen }))}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                width: '100%',
+                                padding: '8px 10px',
+                                borderRadius: '10px',
+                                border: '1px solid rgba(148,163,184,0.16)',
+                                background: 'rgba(15,23,42,0.65)',
+                                color: '#e2e8f0',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span>{isOpen ? '▾' : '▸'} {monthKey}</span>
+                              <span style={{ color: '#94a3b8', fontWeight: 600 }}>{days.length}d · {monthDone} prayers</span>
+                            </button>
+                            {isOpen && visibleDays.map((day) => {
+                              const count = countCompleted(day.completed);
                               return (
-                                <span
-                                  key={key}
-                                  title={`${label}: ${st === 'prayed' ? 'Prayed' : st === 'late' ? 'Late' : 'Missed'}`}
+                                <div
+                                  key={day.date}
                                   style={{
-                                    width: '12px',
-                                    height: '12px',
-                                    borderRadius: '50%',
-                                    background:
-                                      st === 'prayed'
-                                        ? activeAccent.primary
-                                        : st === 'late'
-                                        ? '#f97316'
-                                        : '#334155',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    padding: '10px 12px',
+                                    borderRadius: '12px',
+                                    background: day.date === todayKey ? activeAccent.tintBg : 'rgba(2,6,23,0.45)',
+                                    border: day.date === todayKey ? `1px solid ${activeAccent.tintBorder}` : '1px solid transparent',
                                   }}
-                                />
+                                >
+                                  <div style={{ minWidth: 0 }}>
+                                    <div style={{ fontSize: '13px', fontWeight: 600 }}>{formatDayLabel(day.date)}</div>
+                                    <div style={{ fontSize: '11px', color: '#64748b' }}>{day.date}</div>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                                    <div style={{ display: 'flex', gap: '4px' }}>
+                                      {PRAYERS.map(({ key }) => {
+                                        const label = getPrayerLabel(key);
+                                        const st = day.completed[key];
+                                        return (
+                                          <span
+                                            key={key}
+                                            title={`${label}: ${st === 'prayed' ? 'Prayed' : st === 'late' ? 'Late' : 'Missed'}`}
+                                            style={{
+                                              width: '12px',
+                                              height: '12px',
+                                              borderRadius: '50%',
+                                              background: st === 'prayed' ? activeAccent.primary : st === 'late' ? '#f97316' : '#334155',
+                                            }}
+                                          />
+                                        );
+                                      })}
+                                    </div>
+                                    <span
+                                      style={{
+                                        fontSize: '13px',
+                                        color: count === 5 ? activeAccent.bright : activeAccent.softText,
+                                        fontWeight: 700,
+                                        fontVariantNumeric: 'tabular-nums',
+                                        minWidth: '28px',
+                                        textAlign: 'right',
+                                      }}
+                                    >
+                                      {count}/5
+                                    </span>
+                                  </div>
+                                </div>
                               );
                             })}
                           </div>
-                          <span
-                            style={{
-                              fontSize: '13px',
-                              color: count === 5 ? activeAccent.bright : activeAccent.softText,
-                              fontWeight: 700,
-                              fontVariantNumeric: 'tabular-nums',
-                              minWidth: '28px',
-                              textAlign: 'right',
-                            }}
-                          >
-                            {count}/5
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               )
             ) : !selectedCircle ? (
               <p style={{ margin: '8px 0', fontSize: '13px', color: '#94a3b8' }}>
