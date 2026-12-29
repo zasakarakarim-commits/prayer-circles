@@ -343,11 +343,12 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(''), 3200);
   };
 
-  // Profile picture
+  // Profile picture & username
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => {
     return localStorage.getItem('prayer-avatar-url');
   });
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [savingUsername, setSavingUsername] = useState(false);
 
   // Appearance settings
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -430,7 +431,9 @@ export default function App() {
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
+  const [displayName, setDisplayName] = useState(() => {
+    return localStorage.getItem('prayer-display-name') || '';
+  });
   const [authMessage, setAuthMessage] = useState('');
 
   const [circles, setCircles] = useState<CircleInfo[]>([]);
@@ -817,6 +820,50 @@ export default function App() {
     }
   };
 
+  const saveUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextName = displayName.trim();
+    if (!nextName) {
+      setSettingsNotice('Enter a username.');
+      showToast('Enter a username.');
+      return;
+    }
+
+    setDisplayName(nextName);
+    localStorage.setItem('prayer-display-name', nextName);
+
+    if (!session?.user) {
+      setSettingsNotice('Username saved locally. Sign in to sync with your circle.');
+      showToast('Username saved locally.');
+      return;
+    }
+
+    setSavingUsername(true);
+    setSettingsNotice('');
+    try {
+      const { error } = await supabase.from('profiles').upsert({
+        id: session.user.id,
+        display_name: nextName,
+        avatar_url: avatarUrl,
+        updated_at: new Date().toISOString(),
+      });
+
+      if (error) {
+        setSettingsNotice(`Username update failed: ${error.message}`);
+        showToast(`Username update failed: ${error.message}`);
+        return;
+      }
+
+      setSettingsNotice('Username updated!');
+      showToast('Username updated!');
+      if (selectedCircleId) {
+        await loadCircleMembers(selectedCircleId);
+      }
+    } finally {
+      setSavingUsername(false);
+    }
+  };
+
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1025,7 +1072,10 @@ export default function App() {
           const prof = profileMap.get(uid);
           return {
             user_id: uid,
-            display_name: prof?.display_name || 'Member',
+            display_name:
+              uid === session?.user?.id
+                ? displayName.trim() || prof?.display_name || 'Member'
+                : prof?.display_name || 'Member',
             avatar_url: uid === session?.user?.id ? avatarUrl : prof?.avatar_url ?? null,
             count: Object.values(completed).filter(Boolean).length,
             completed,
@@ -1076,7 +1126,11 @@ export default function App() {
         setTravellerMode(Boolean(travellerRow.enabled));
       }
       if (profileRow) {
-        if (profileRow.display_name) setDisplayName(profileRow.display_name);
+        const nextName = profileRow.display_name || localStorage.getItem('prayer-display-name') || '';
+        if (nextName) {
+          setDisplayName(nextName);
+          localStorage.setItem('prayer-display-name', nextName);
+        }
         if (profileRow.avatar_url) {
           setAvatarUrl(profileRow.avatar_url);
           localStorage.setItem('prayer-avatar-url', profileRow.avatar_url);
@@ -1095,7 +1149,7 @@ export default function App() {
         loadCircleHistory(selectedCircleId);
       }
     }
-  }, [tab, historyScope, selectedCircleId, checked, travellerMode, todayKey]);
+  }, [tab, historyScope, selectedCircleId, checked, travellerMode, todayKey, displayName]);
 
   useEffect(() => {
     if (!selectedCircleId) {
@@ -1107,7 +1161,17 @@ export default function App() {
     if (tab === 'history' && historyScope === 'circle') {
       loadCircleHistory(selectedCircleId);
     }
-  }, [selectedCircleId, todayKey, checked, travellerMode, method, locationConfig.lat, locationConfig.lng, avatarUrl]);
+  }, [
+    selectedCircleId,
+    todayKey,
+    checked,
+    travellerMode,
+    method,
+    locationConfig.lat,
+    locationConfig.lng,
+    avatarUrl,
+    displayName,
+  ]);
 
   const nextPrayerInfo = useMemo(() => {
     for (const p of PRAYERS) {
@@ -1279,6 +1343,7 @@ export default function App() {
     setAuthMessage('');
     if (authMode === 'signup') {
       const chosenName = displayName.trim() || email.split('@')[0];
+      localStorage.setItem('prayer-display-name', chosenName);
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
@@ -1402,7 +1467,10 @@ export default function App() {
         const prof = profileMap.get(uid);
         return {
           user_id: uid,
-          display_name: prof?.display_name || 'Member',
+          display_name:
+            uid === session?.user?.id
+              ? displayName.trim() || prof?.display_name || 'Member'
+              : prof?.display_name || 'Member',
           avatar_url: uid === session?.user?.id ? avatarUrl : prof?.avatar_url ?? null,
           completed: progressMap.get(uid) ?? emptyChecks(),
           traveller_mode:
@@ -2544,6 +2612,42 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {/* Username / Display Name */}
+            <form
+              onSubmit={saveUsername}
+              style={{
+                display: 'flex',
+                gap: '8px',
+                padding: '12px',
+                borderRadius: '12px',
+                background: activeTheme.card,
+              }}
+            >
+              <input
+                style={inputStyle}
+                placeholder="Username / display name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                maxLength={40}
+              />
+              <button
+                type="submit"
+                disabled={savingUsername}
+                style={{
+                  ...touchBtnBase,
+                  background: activeAccent.primary,
+                  color: activeAccent.ink,
+                  border: 'none',
+                  borderRadius: '11px',
+                  padding: '0 14px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {savingUsername ? 'Saving...' : 'Save'}
+              </button>
+            </form>
 
             {/* Traveller Mode */}
             <div
